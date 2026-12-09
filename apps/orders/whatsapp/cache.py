@@ -217,6 +217,21 @@ def clear_merge_offer(phone: str):
     cache.delete(f"whatsapp_merge_offer:{phone}")
 
 
+def save_decline_reason_request(phone: str, summary: str = ""):
+    """The customer said no to an order offer and was asked why: their next message is the reason.
+    `summary` is what was in the declined basket, for the note to the admin."""
+    cache.set(f"whatsapp_decline_reason:{phone}", json.dumps({"summary": summary}), timeout=SESSION_TTL)
+
+
+def get_decline_reason_request(phone: str):
+    raw = cache.get(f"whatsapp_decline_reason:{phone}")
+    return json.loads(raw) if raw else None
+
+
+def clear_decline_reason_request(phone: str):
+    cache.delete(f"whatsapp_decline_reason:{phone}")
+
+
 def save_modification_offer(phone: str, batch_id: int, region: str, items: list):
     """The customer was shown a change to their open order and asked to confirm it.
     items are [{product_name, quantity, intent}]."""

@@ -72,12 +72,12 @@ def customer_waiting_for_answer(phone: str) -> bool:
     """A question to this customer is open: their next message is an answer, not an order."""
     from .cache import (
         _get_delivery_state, _get_fallback_state, _get_reroute_grace_state,
-        get_cancel_offer, get_merge_offer, get_modification_offer, get_pending_clarification,
+        get_cancel_offer, get_decline_reason_request, get_merge_offer, get_modification_offer, get_pending_clarification,
     )
 
     return any((
         get_cancel_offer(phone), get_modification_offer(phone), get_merge_offer(phone),
-        get_pending_clarification(phone), cache.get(f"whatsapp_order:{phone}"),
+        get_decline_reason_request(phone), get_pending_clarification(phone), cache.get(f"whatsapp_order:{phone}"),
         _get_delivery_state(phone), _get_fallback_state(phone), _get_reroute_grace_state(phone),
     ))
 

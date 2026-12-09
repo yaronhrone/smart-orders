@@ -14,6 +14,7 @@ from .cache import (
     DecimalEncoder,
     get_merge_offer, save_modification_offer, get_modification_offer, clear_modification_offer,
     save_cancel_offer, get_cancel_offer, clear_cancel_offer,
+    clear_decline_reason_request, get_decline_reason_request, save_decline_reason_request,
     get_pending_clarification,
     save_merge_offer,
     MINIMUM_GRACE_SECONDS,
@@ -50,6 +51,8 @@ _CONFIRM_ORDER_WORDS = _CONFIRM_WORDS | {
     "👍", "👍🏻", "👍🏼", "👍🏽",
     "א",  # from the time the offer had options א / ב: customers still answer it
 }
+ASK_REASON_TEXT = "בסדר, ההזמנה בוטלה. אפשר לכתוב מה לא התאים (ספק, כמות, מחיר או משהו אחר)? זה עוזר לנו לתקן. אפשר לדלג, ואפשר לשלוח הזמנה חדשה בכל זמן."
+_SKIP_REASON_WORDS = {"דלג", "אין", "אין סיבה", "לא משנה", "skip", "לא", "לא תודה", "תודה"}
 UNCLEAR_REPLY_TEXT = (
     "לא הבנתי אם לאשר את ההזמנה. ההצעה עדיין פתוחה: ענה *אישור* כדי לשלוח אותה לספקים, "
     "או *לא* כדי לבטל."
@@ -1151,6 +1154,51 @@ def _handle_closed_hours(phone: str):
     return HttpResponse(status=200)
 
 
+def _basket_summary(data: dict) -> str:
+    """The declined basket as one line, for the note to the admin: "עגבנייה x5, גזר x10"."""
+    from apps.catalog.models import Product
+
+    rows = data.get("products") or []
+    names = dict(Product.objects.filter(id__in=[r["product_id"] for r in rows]).values_list("id", "name"))
+    return ", ".join(f"{names.get(r['product_id'], r['product_id'])} x{r['quantity']}" for r in rows)
+
+
+def _handle_decline_reason(phone: str, body: str):
+    """
+    The message after "no" to an order offer: why. Thanked and passed to the admin (a complaint about a
+    supplier included) - nothing is changed automatically. A message that is an order, or a skip word,
+    is not a reason: the first is handled as an order, the second only closes the question.
+    Returns None when no reason was asked for or the message is something else.
+    """
+    state = get_decline_reason_request(phone)
+    if not state:
+        return None
+    clear_decline_reason_request(phone)
+    if cache.get(f"whatsapp_order:{phone}"):
+        return None  # a new offer is waiting: this message is an answer to that one
+    if _normalized_reply(body) in _SKIP_REASON_WORDS:
+        validators.send_whatsapp_message(phone, "בסדר. אפשר לשלוח הזמנה חדשה בכל זמן.")
+        return HttpResponse(status=200)
+
+    from apps.catalog.models import Product
+    from apps.catalog.product_matcher import match_order_items
+
+    resolved, ambiguous, _rest = match_order_items(body, list(Product.objects.values_list("name", flat=True)))
+    if resolved or ambiguous or (re.search(r"\d", body) and len(body.split()) <= 4):
+        return None  # a new order (or a short message with a number: most likely one), not a reason
+
+    profile = _resolve_profile(phone)
+    who = f"{profile.company_name} ({phone})" if profile else phone
+    from .fallback_flow import _notify_admin
+    _notify_admin(
+        f"ℹ️ לקוח לא אישר הצעת הזמנה: {who}\n"
+        f"ההזמנה שנדחתה: {state.get('summary') or '-'}\n"
+        f"הסיבה: {body.strip()[:500]}"
+    )
+    validators.send_whatsapp_message(phone, "תודה, רשמתי ונעביר את זה הלאה. אפשר לשלוח הזמנה חדשה בכל זמן.")
+    return HttpResponse(status=200)
+
+
 def _handle_user_flow(phone: str, body: str) -> HttpResponse:
     delivery_response = _handle_delivery_flow(phone, body)
     if delivery_response is not None:
@@ -1170,6 +1218,10 @@ def _handle_user_flow(phone: str, body: str) -> HttpResponse:
     reroute_grace_response = _handle_reroute_grace_topup(phone, body)
     if reroute_grace_response is not None:
         return reroute_grace_response
+
+    reason_response = _handle_decline_reason(phone, body)
+    if reason_response is not None:
+        return reason_response
 
     closed_response = _handle_closed_hours(phone)
     if closed_response is not None:
@@ -1208,7 +1260,8 @@ def _handle_user_flow(phone: str, body: str) -> HttpResponse:
 
     if _normalized_reply(body) in _DECLINE_WORDS:
         cache.delete(key)
-        validators.send_whatsapp_message(phone, "בסדר, ההזמנה בוטלה. אפשר לשלוח הזמנה חדשה בכל זמן.")
+        save_decline_reason_request(phone, _basket_summary(data))
+        validators.send_whatsapp_message(phone, ASK_REASON_TEXT)
         return HttpResponse(status=200)
 
     # Only an explicit confirmation places the order. Any other text leaves the offer as it is

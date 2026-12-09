@@ -1303,6 +1303,9 @@ class CustomerButtonTests(TestCase):
             "From": f"whatsapp:{self.PHONE}", "ButtonPayload": payload, "Body": body,
         })
 
+    def _post(self, phone, body):
+        return self.client.post("/whatsapp/webhook/", {"From": f"whatsapp:{phone}", "Body": body})
+
     def _seed_offer(self):
         cheapest = _scenario("50.00")
         save_pending_order(
@@ -1323,6 +1326,44 @@ class CustomerButtonTests(TestCase):
                 self.assertIsNone(cache.get(f"whatsapp_order:{self.PHONE}"))
                 self.assertFalse(OrderRequest.objects.filter(user=self.user).exists())
                 self.assertIn("ההזמנה בוטלה", mock_send.call_args[0][1])
+
+    @patch("apps.orders.whatsapp.fallback_flow._notify_admin")
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    def test_declining_asks_why_and_the_answer_goes_to_the_admin(self, mock_send, mock_admin):
+        self._seed_offer()
+        self._tap("no")
+        self.assertIn("מה לא התאים", mock_send.call_args[0][1])
+        self.assertFalse(OrderRequest.objects.filter(user=self.user).exists())
+
+        self._post(self.PHONE, "אני לא מרוצה מהספק, היו בעיות בפעם שעברה")
+        mock_admin.assert_called_once()
+        note = mock_admin.call_args[0][0]
+        self.assertIn("לא מרוצה מהספק", note)
+        self.assertIn("x10", note)  # the declined basket
+        self.assertIn("תודה", mock_send.call_args[0][1])
+        self.assertIsNone(cache.get(f"whatsapp_decline_reason:{self.PHONE}"))
+        self.assertFalse(OrderRequest.objects.filter(user=self.user).exists())
+
+    @patch("apps.orders.whatsapp.fallback_flow._notify_admin")
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    def test_skipping_the_reason_tells_no_one(self, mock_send, mock_admin):
+        self._seed_offer()
+        self._tap("no")
+        self._post(self.PHONE, "דלג")
+        mock_admin.assert_not_called()
+        self.assertIsNone(cache.get(f"whatsapp_decline_reason:{self.PHONE}"))
+
+    @patch("apps.orders.whatsapp.fallback_flow._notify_admin")
+    @patch("apps.orders.order_parser.parse_customer_order")
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    def test_an_order_after_declining_is_an_order_not_a_reason(self, mock_send, mock_parse, mock_admin):
+        mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("5")}]
+        self._seed_offer()
+        self._tap("no")
+        self._post(self.PHONE, "5 עגבניות")
+        mock_admin.assert_not_called()
+        self.assertIsNone(cache.get(f"whatsapp_decline_reason:{self.PHONE}"))
+        mock_parse.assert_called()
 
     @patch("apps.orders.tasks.send_supplier_order_notification_task")
     @patch("apps.orders.whatsapp.send_whatsapp_message")
