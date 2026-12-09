@@ -429,16 +429,29 @@ class UserConfirmationFlowTests(TestCase):
 
     @patch("apps.orders.tasks.send_supplier_order_notification_task")
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
-    def test_same_scenarios_any_reply_confirms(self, mock_send, mock_supplier_task):
-        """Only one option is offered, so any reply confirms it (including 'שלום')."""
-        self._seed_cache("+972505555555")
+    def test_only_a_confirmation_word_confirms(self, mock_send, mock_supplier_task):
+        """A confirmation word places the order, in every spelling the customer uses."""
+        for word in ("אישור", "כן", "בסדר", "👍", "אישור!"):
+            with self.subTest(word=word):
+                OrderRequest.objects.all().delete()
+                self._seed_cache("+972505555555")
+                self._post("+972505555555", word)
+                self.assertIsNone(cache.get("whatsapp_order:+972505555555"))
+                self.assertIsNotNone(OrderRequest.objects.filter(user=self.user).first())
 
-        self._post("+972505555555", "שלום")
-
-        # Cache cleared → confirmed
-        self.assertIsNone(cache.get("whatsapp_order:+972505555555"))
-        order = OrderRequest.objects.filter(user=self.user).first()
-        self.assertIsNotNone(order)
+    @patch("apps.orders.tasks.send_supplier_order_notification_task")
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    def test_any_other_text_does_not_confirm_and_keeps_the_offer(self, mock_send, mock_supplier_task):
+        """'שלום' or a complaint is not a yes: nothing is built or sent, the offer stays, the customer is told how to answer."""
+        for text in ("שלום", "אני לא מרוצה מהספק", "למה זה מפוצל?", "תוסיף עוד 5 קילו מלפפון"):
+            with self.subTest(text=text):
+                self._seed_cache("+972505555555")
+                mock_send.reset_mock()
+                self._post("+972505555555", text)
+                self.assertIsNotNone(cache.get("whatsapp_order:+972505555555"))
+                self.assertFalse(OrderRequest.objects.filter(user=self.user).exists())
+                self.assertIn("*אישור*", mock_send.call_args[0][1])
+                self.assertIn("*לא*", mock_send.call_args[0][1])
 
     @patch("apps.orders.tasks.send_supplier_order_notification_task")
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
@@ -720,10 +733,10 @@ class MinimumScenarioFilteringTests(TestCase):
     @patch("apps.orders.order_parser.parse_customer_order")
     @patch("apps.orders.services.suggest_order")
     @patch("apps.orders.services.build_order")
-    def test_single_scenario_confirms_on_any_reply(
+    def test_single_scenario_confirms_on_the_confirmation_word(
         self, mock_build, mock_suggest, mock_parse, mock_send, mock_supplier_task
     ):
-        """The single offered scenario confirms the same way the same-price shortcut does."""
+        """The single offered scenario is confirmed by an explicit confirmation word."""
         mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("10")}]
         mock_suggest.return_value = {
             "cheapest": _scenario("50.00"),

@@ -43,6 +43,17 @@ ORDER_PROMPT = "ענה *אישור* לאישור. "
 # never existed. Better to say so than to parse "אישור" as a new order.
 _CONFIRM_WORDS = {"אישור", "אשר", "מאשר", "אני מאשר", "כן", "אוקי", "אוקיי", "ok", "okay"}
 _DECLINE_WORDS = {"לא", "לא תודה", "no", "ביטול", "בטל"}
+# What confirms an order offer waiting for the customer. Anything else is NOT a confirmation:
+# "אני לא מרוצה מהספק" used to place the order, because any reply was taken as yes.
+_CONFIRM_ORDER_WORDS = _CONFIRM_WORDS | {
+    "מאושר", "אישרתי", "אשר את ההזמנה", "בסדר", "סבבה", "יאללה", "מסכים", "אני מסכים", "שלח", "תשלח", "שלחו",
+    "👍", "👍🏻", "👍🏼", "👍🏽",
+    "א",  # from the time the offer had options א / ב: customers still answer it
+}
+UNCLEAR_REPLY_TEXT = (
+    "לא הבנתי אם לאשר את ההזמנה. ההצעה עדיין פתוחה: ענה *אישור* כדי לשלוח אותה לספקים, "
+    "או *לא* כדי לבטל."
+)
 
 
 def _offer_validity_text(seconds: int) -> str:
@@ -1200,7 +1211,12 @@ def _handle_user_flow(phone: str, body: str) -> HttpResponse:
         validators.send_whatsapp_message(phone, "בסדר, ההזמנה בוטלה. אפשר לשלוח הזמנה חדשה בכל זמן.")
         return HttpResponse(status=200)
 
-    # Only one option is ever offered, so any reply confirms it.
+    # Only an explicit confirmation places the order. Any other text leaves the offer as it is
+    # (its time is not extended) and says what the answers are: nothing is sent to a supplier.
+    if _normalized_reply(body) not in _CONFIRM_ORDER_WORDS:
+        validators.send_whatsapp_message(phone, UNCLEAR_REPLY_TEXT)
+        return HttpResponse(status=200)
+
     chosen = cheapest
     label = "ההזמנה"
 
