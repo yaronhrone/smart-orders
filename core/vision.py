@@ -1,5 +1,5 @@
 """
-Pictures and PDFs from WhatsApp (a supplier's price list, a customer's order list) turned into plain
+Pictures, PDFs, Excel/CSV/Word/text files from WhatsApp (a supplier's price list, a customer's order list) turned into plain
 text lines, which then go down the same road as a typed message (dictionary first, then the AI parsers).
 
     LLM_PROVIDER=openai | anthropic   the model that reads pictures (see core/llm.py; deepseek cannot)
@@ -27,6 +27,18 @@ NOTHING = "NONE"
 
 IMAGE_TYPES = ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif")
 PDF_TYPE = "application/pdf"
+SHEET_TYPES = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
+    "application/vnd.ms-excel",  # also what some phones call a .csv
+)
+CSV_TYPES = ("text/csv", "text/comma-separated-values", "application/csv")
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+TEXT_TYPES = ("text/plain",)
+# Spreadsheets and Word files are read as text, at no AI cost; these keep a huge file from flooding the parsers.
+MAX_SHEETS = 3
+MAX_ROWS = 300
+MAX_TEXT_CHARS = 8000
 
 
 class DocumentError(Exception):
@@ -49,12 +61,20 @@ def max_pages() -> int:
 
 
 def kind_of(content_type: str):
-    """"image", "pdf", or None for anything else (audio is voice.py's; Excel and the rest are not read)."""
+    """"image", "pdf", "sheet" (Excel), "csv", "docx", "text", or None for anything else (audio is voice.py's)."""
     base = (content_type or "").split(";")[0].strip().lower()
     if base in IMAGE_TYPES:
         return "image"
     if base == PDF_TYPE:
         return "pdf"
+    if base in SHEET_TYPES:
+        return "sheet"
+    if base in CSV_TYPES:
+        return "csv"
+    if base == DOCX_TYPE:
+        return "docx"
+    if base in TEXT_TYPES:
+        return "text"
     return None
 
 
@@ -94,6 +114,88 @@ def _unglue(text: str) -> str:
     return re.sub(r"(?<=[א-ת])(?=\d)|(?<=\d)(?=[א-ת])", " ", text)
 
 
+def _cell(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value == int(value):
+        return str(int(value))
+    return str(value).strip()
+
+
+def _decode(data: bytes) -> str:
+    for encoding in ("utf-8-sig", "cp1255"):  # Israeli Excel saves a .csv as Windows-1255
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="ignore")
+
+
+def _sheet_text(data: bytes) -> str:
+    """Every row of the first sheets as one line, cells separated by spaces."""
+    if not data.startswith(b"PK"):
+        # Not an .xlsx: an old .xls cannot be read here, but a .csv saved under an Excel type can.
+        text = _decode(data)
+        if "\x00" in text:
+            raise DocumentError("old .xls format is not supported")
+        return _csv_text(data)
+    from openpyxl import load_workbook
+
+    try:
+        book = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        lines = []
+        for sheet in book.worksheets[:MAX_SHEETS]:
+            for row in sheet.iter_rows(values_only=True):
+                cells = [c for c in (_cell(v) for v in row) if c]
+                if cells:
+                    lines.append(" ".join(cells))
+                if len(lines) >= MAX_ROWS:
+                    break
+        return "\n".join(lines)
+    except Exception as exc:
+        raise DocumentError(f"unreadable spreadsheet: {exc}") from exc
+
+
+def _csv_text(data: bytes) -> str:
+    import csv
+
+    text = _decode(data)
+    try:
+        dialect = csv.Sniffer().sniff(text[:2000], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    lines = []
+    for row in csv.reader(io.StringIO(text), dialect):
+        cells = [c.strip() for c in row if c.strip()]
+        if cells:
+            lines.append(" ".join(cells))
+        if len(lines) >= MAX_ROWS:
+            break
+    return "\n".join(lines)
+
+
+def _docx_text(data: bytes) -> str:
+    import zipfile
+    from xml.etree import ElementTree
+
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            root = ElementTree.fromstring(archive.read("word/document.xml"))
+    except Exception as exc:
+        raise DocumentError(f"unreadable Word file: {exc}") from exc
+    lines = []
+    for row in root.iter(f"{ns}tr"):  # a table row is one line, like a sheet's
+        cells = ["".join(t.text or "" for t in cell.iter(f"{ns}t")).strip() for cell in row.iter(f"{ns}tc")]
+        lines.append(" ".join(c for c in cells if c))
+    in_table = {id(t) for row in root.iter(f"{ns}tr") for t in row.iter(f"{ns}t")}
+    for para in root.iter(f"{ns}p"):
+        ts = list(para.iter(f"{ns}t"))
+        if ts and id(ts[0]) not in in_table:
+            lines.append("".join(t.text or "" for t in ts).strip())
+    return "\n".join(line for line in lines if line)
+
+
 def _pdf_text_and_images(data: bytes):
     """(text from the PDF's text layer, the pictures inside its first pages)."""
     from pypdf import PdfReader
@@ -121,9 +223,13 @@ def extract_text(data: bytes, content_type: str, purpose: str, product_names=Non
     """
     kind = kind_of(content_type)
     if kind is None:
-        raise DocumentError(f"not a picture or PDF: {content_type!r}")
+        raise DocumentError(f"not a readable file: {content_type!r}")
     if len(data) > max_bytes():
         raise DocumentError("file too large")
+
+    if kind in ("sheet", "csv", "docx", "text"):
+        reader = {"sheet": _sheet_text, "csv": _csv_text, "docx": _docx_text, "text": _decode}[kind]
+        return _unglue(reader(data).strip())[:MAX_TEXT_CHARS]
 
     if kind == "pdf":
         text, images = _pdf_text_and_images(data)

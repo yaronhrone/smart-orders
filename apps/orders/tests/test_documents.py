@@ -75,8 +75,60 @@ class VisionTests(SimpleTestCase):
         self.assertEqual(vision.kind_of("image/jpeg"), "image")
         self.assertEqual(vision.kind_of("IMAGE/PNG; x=y"), "image")
         self.assertEqual(vision.kind_of("application/pdf"), "pdf")
-        for other in ("audio/ogg", "application/vnd.ms-excel", "text/plain", ""):
+        self.assertEqual(vision.kind_of(vision.SHEET_TYPES[0]), "sheet")
+        self.assertEqual(vision.kind_of("text/csv; charset=utf-8"), "csv")
+        self.assertEqual(vision.kind_of(vision.DOCX_TYPE), "docx")
+        self.assertEqual(vision.kind_of("text/plain"), "text")
+        for other in ("audio/ogg", "application/zip", ""):
             self.assertIsNone(vision.kind_of(other))
+
+    def test_excel_is_read_as_text_without_the_model(self):
+        import io
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["מוצר", "מחיר"])
+        sheet.append(["עגבניה", 5.5])
+        sheet.append(["מלפפון", 3.0])
+        sheet.append([None, None])
+        out = io.BytesIO()
+        book.save(out)
+        with patch("core.llm.complete_vision") as model:
+            text = vision.extract_text(out.getvalue(), vision.SHEET_TYPES[0], "prices")
+        model.assert_not_called()
+        self.assertEqual(text, "מוצר מחיר\nעגבניה 5.5\nמלפפון 3")
+
+    def test_csv_in_windows_hebrew_and_semicolons(self):
+        data = "מוצר;מחיר\nעגבניה;5.5\nגזר;2.8\n".encode("cp1255")
+        text = vision.extract_text(data, "text/csv", "prices")
+        self.assertEqual(text, "מוצר מחיר\nעגבניה 5.5\nגזר 2.8")
+        # an Excel content type holding a .csv is still read
+        self.assertIn("גזר 2.8", vision.extract_text(data, "application/vnd.ms-excel", "prices"))
+
+    def test_old_xls_is_refused(self):
+        with self.assertRaises(vision.DocumentError):
+            vision.extract_text(b"\xd0\xcf\x11\xe0\x00\x00binary", "application/vnd.ms-excel", "prices")
+
+    def test_word_file_with_table_and_paragraphs(self):
+        import io, zipfile
+
+        body = (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            "<w:p><w:r><w:t>הזמנה</w:t></w:r></w:p>"
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>עגבניה</w:t></w:r></w:p></w:tc>"
+            "<w:tc><w:p><w:r><w:t>20</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+            "</w:body></w:document>"
+        )
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr("word/document.xml", body)
+        text = vision.extract_text(out.getvalue(), vision.DOCX_TYPE, "order")
+        self.assertIn("עגבניה 20", text)
+        self.assertIn("הזמנה", text)
+
+    def test_plain_text_file(self):
+        self.assertEqual(vision.extract_text("עגבניה 5\n".encode(), "text/plain", "prices"), "עגבניה 5")
 
     def test_a_picture_is_read_by_the_model_with_a_hint(self):
         with patch("core.llm.complete_vision", return_value="עגבנייה 5.5\nמלפפון 3") as read:
@@ -116,7 +168,7 @@ class VisionTests(SimpleTestCase):
 
     def test_other_types_are_refused(self):
         with self.assertRaises(vision.DocumentError):
-            vision.extract_text(b"x", "application/vnd.ms-excel", "prices")
+            vision.extract_text(b"x", "application/zip", "prices")
 
     def test_a_model_failure_becomes_a_document_error(self):
         with patch("core.llm.complete_vision", side_effect=RuntimeError("down")):
@@ -184,10 +236,11 @@ class DocumentMediaTests(SimpleTestCase):
                 "MediaContentType2": "application/pdf", "MediaUrl2": "u2"}
         self.assertEqual(documents.document_media(post), ("u1", "image/png", 2))
 
-    def test_text_voice_and_excel_are_not_documents(self):
+    def test_text_and_voice_are_not_documents(self):
         self.assertIsNone(documents.document_media({"Body": "5 עגבניות"}))
         self.assertIsNone(documents.document_media({"NumMedia": "1", "MediaContentType0": "audio/ogg", "MediaUrl0": "u"}))
-        self.assertIsNone(documents.document_media({"NumMedia": "1", "MediaContentType0": "application/vnd.ms-excel", "MediaUrl0": "u"}))
+        self.assertIsNone(documents.document_media({"NumMedia": "1", "MediaContentType0": "application/zip", "MediaUrl0": "u"}))
+        self.assertEqual(documents.document_media({"NumMedia": "1", "MediaContentType0": vision.SHEET_TYPES[0], "MediaUrl0": "u"})[1], vision.SHEET_TYPES[0])
 
 
 @override_settings(CACHES=LOCMEM_CACHE, DEBUG=True, TWILIO_SKIP_SIGNATURE_VALIDATION=True)

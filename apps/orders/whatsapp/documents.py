@@ -43,7 +43,7 @@ def per_hour_limit() -> int:
 
 
 def document_media(post):
-    """(url, content_type, count) of the first picture or PDF Twilio attached, or None. count = how many there were."""
+    """(url, content_type, count) of the first readable file (picture, PDF, Excel, CSV, Word, text) Twilio attached, or None. count = how many there were."""
     try:
         total = int(post.get("NumMedia", "0") or 0)
     except ValueError:
