@@ -267,6 +267,8 @@ def parse_customer_order(message: str, product_names: list) -> list:
             "1. Match product names to known products using fuzzy/phonetic Hebrew matching. "
             "Use the exact known name when there is a match.\n"
             "2. Default quantity is 1 if not specified.\n"
+            "3. If an item matches NO known product, do not drop it and do not force a match: return it "
+            "with product_name exactly as the customer wrote it, so the customer is told it was not recognized.\n"
             f"{families_note}"
             "Return ONLY a JSON object with key 'items'. "
             'Each element: {"product_name": "...", "quantity": "5.0"}\n'

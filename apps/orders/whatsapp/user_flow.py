@@ -706,6 +706,14 @@ def _suggest_and_respond(
         msg += f"\n\n📷 קראתי מהקובץ:\n{read_from_file}"
         forget_read_text(phone)
 
+    if recommended and read_from_file and _clean_enough_to_skip_approval(unrecognized, unavailable_products, products):
+        # Read from a file, every line recognized, a supplier for all of it, minimums met: the customer
+        # already chose to send it, so it is placed now. What was read goes to them first, and the
+        # confirmation that follows carries the cancel button.
+        validators.send_whatsapp_message(
+            phone, f"📷 קראתי מהקובץ:\n{read_from_file}\n\nהכול זוהה, שולח את ההזמנה לספקים.",
+        )
+        return _handle_user_flow(phone, "אישור")
     if recommended:
         validators.send_with_buttons(phone, msg, "confirm", strip=(ORDER_PROMPT,))
     elif not is_grace_retry and "נשמרת" in msg:
@@ -714,6 +722,23 @@ def _suggest_and_respond(
     else:
         validators.send_whatsapp_message(phone, msg)
     return HttpResponse(status=200)
+
+
+def _clean_enough_to_skip_approval(unrecognized, unavailable_products, products) -> bool:
+    """
+    An order read from a file is placed without asking again only when nothing in it is doubtful:
+    every line recognized, every product has a supplier, no quantity that looks like a misread digit.
+    DOC_AUTO_CONFIRM=0 turns it off; DOC_AUTO_MAX_QTY (200) is the largest quantity placed unasked.
+    """
+    import os
+
+    if os.environ.get("DOC_AUTO_CONFIRM", "1") == "0" or unrecognized or unavailable_products:
+        return False
+    try:
+        largest = int(os.environ.get("DOC_AUTO_MAX_QTY", "200"))
+    except ValueError:
+        largest = 200
+    return all(p["quantity"] <= largest for p in products)
 
 
 def _handle_new_order(phone: str, body: str) -> HttpResponse:

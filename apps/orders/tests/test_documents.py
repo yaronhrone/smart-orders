@@ -458,6 +458,7 @@ class CustomerDocumentTests(TestCase):
             documents.process_document_message(PHONE, None, MEDIA, JPEG)
         return extract
 
+    @patch.dict("os.environ", {"DOC_AUTO_CONFIRM": "0"})
     @patch(SEND)
     @patch("apps.orders.order_parser.parse_customer_order")
     def test_a_photographed_list_becomes_the_usual_offer_with_what_was_read(self, mock_parse, mock_send):
@@ -471,14 +472,53 @@ class CustomerDocumentTests(TestCase):
         self.assertIn("📷 קראתי מהקובץ:\n5 קילו עגבניה", message)
         self.assertIsNone(documents.read_text_for(PHONE))  # said once
 
+    @patch.dict("os.environ", {"DOC_AUTO_CONFIRM": "0"})
     @patch(SEND)
     @patch("apps.orders.order_parser.parse_customer_order")
-    def test_nothing_is_ordered_until_אישור(self, mock_parse, mock_send):
+    def test_with_auto_confirm_off_nothing_is_ordered_until_אישור(self, mock_parse, mock_send):
         from apps.orders.models import OrderRequest
 
         mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("5")}]
         self._read("5 קילו עגבניה")
         _flush_draft(PHONE)
+        self.assertFalse(OrderRequest.objects.exists())
+
+    @patch(SEND)
+    @patch("apps.orders.order_parser.parse_customer_order")
+    def test_a_clean_list_is_placed_without_asking_again(self, mock_parse, mock_send):
+        from apps.orders.models import OrderRequest
+
+        mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("5")}]
+        self._read("5 קילו עגבניה")
+        _flush_draft(PHONE)
+        texts = sent_texts(mock_send)
+        self.assertTrue(any("קראתי מהקובץ" in t and "שולח את ההזמנה" in t for t in texts), texts)
+        self.assertTrue(any("אושר" in t for t in texts), texts)
+        self.assertTrue(OrderRequest.objects.exists())
+        self.assertNotIn("*אישור*", texts[-1])
+
+    @patch(SEND)
+    @patch("apps.orders.order_parser.parse_customer_order")
+    def test_an_unrecognized_line_still_asks(self, mock_parse, mock_send):
+        from apps.orders.models import OrderRequest
+
+        mock_parse.return_value = [
+            {"product_name": "עגבניה", "quantity": Decimal("5")}, {"product_name": "תפוזים", "quantity": Decimal("1")},
+        ]
+        self._read("5 עגבניה\nתפוזים")
+        _flush_draft(PHONE)
+        self.assertIn("לא זוהה: תפוזים", sent_texts(mock_send)[-1])
+        self.assertFalse(OrderRequest.objects.exists())
+
+    @patch(SEND)
+    @patch("apps.orders.order_parser.parse_customer_order")
+    def test_a_huge_quantity_still_asks(self, mock_parse, mock_send):
+        from apps.orders.models import OrderRequest
+
+        mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("500")}]
+        self._read("500 עגבניה")
+        _flush_draft(PHONE)
+        self.assertIn("אישור", sent_texts(mock_send)[-1])
         self.assertFalse(OrderRequest.objects.exists())
 
     @patch(SEND)

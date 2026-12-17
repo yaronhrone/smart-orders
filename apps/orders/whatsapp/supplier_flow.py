@@ -711,18 +711,22 @@ def preview_document_prices(phone: str, supplier, text: str) -> None:
             continue
         valid += 1
         old = before.get(name)
+        # The name was a guess ("פלפל" became "פלפל אדום"): say what the file actually says.
+        guessed = item.get("confidence") == "fuzzy" and item.get("original")
+        said = f' — בקובץ כתוב: "{item["original"]}"' if guessed else ""
+        flag = "❓ " if guessed else ""
         if old is None:
-            lines.append(f"  • {name}: {fmt_qty(price)}₪ (חדש אצלך)")
+            lines.append(f"  • {flag}{name}: {fmt_qty(price)}₪ (חדש אצלך){said}")
         else:
             moved = abs(price - old) / old if old else Decimal(0)
             mark = "⚠️ " if moved > DOC_CHANGE_WARN else ""
             note = f", שינוי של {int(moved * 100)}%" if mark else ""
-            lines.append(f"  • {mark}{name}: {fmt_qty(price)}₪ (היה {fmt_qty(old)}₪{note})")
+            lines.append(f"  • {flag}{mark}{name}: {fmt_qty(price)}₪ (היה {fmt_qty(old)}₪{note}){said}")
     for entry in unavailable:
         lines.append(f"  🚫 {entry.get('product_name', '')}: לא זמין")
     for entry in unmatched:
         lines.append(f"  ❓ לא זוהה: {entry.get('original', '')}")
-    lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג: כדאי לבדוק שהמספר נקרא נכון.")
+    lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג, ❓ מסמן שם שהמערכת ניחשה: כדאי לבדוק.")
     save_document_prices(phone, resolved, text)
     validators.send_whatsapp_message(phone, "\n".join(lines))
 
