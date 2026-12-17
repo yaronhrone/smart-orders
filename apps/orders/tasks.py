@@ -37,6 +37,16 @@ def process_voice_message_task(phone: str, supplier_id, media_url: str, content_
     process_voice_message(phone, supplier_id, media_url, content_type)
 
 
+@shared_task(soft_time_limit=240, time_limit=270)
+def process_document_message_task(phone: str, supplier_id, media_url: str, content_type: str):
+    """
+    Download a WhatsApp picture or PDF, read it and handle the text like a typed message
+    (see whatsapp/documents.py). Not retried: a retry could answer the sender twice.
+    """
+    from apps.orders.whatsapp.documents import process_document_message
+    process_document_message(phone, supplier_id, media_url, content_type)
+
+
 @shared_task
 def dispatch_draft_order_task(phone: str, generation: int, is_grace_retry: bool = False):
     """

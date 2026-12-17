@@ -84,10 +84,10 @@ def customer_waiting_for_answer(phone: str) -> bool:
 
 def supplier_waiting_for_answer(phone: str) -> bool:
     """This supplier has a question or an order to answer: their next message is that answer."""
-    from .cache import get_eta_request
+    from .cache import get_document_prices, get_eta_request
 
     return any((
-        get_eta_request(phone),
+        get_eta_request(phone), get_document_prices(phone),
         cache.get(f"whatsapp_supplier_cancel_confirm:{phone}"),
         cache.get(f"whatsapp_supplier_pending:{phone}"),
     ))
@@ -179,7 +179,7 @@ def accept_voice_message(phone: str, supplier, media_url: str, content_type: str
 
 # ── In the worker ────────────────────────────────────────────────────────────
 
-def download_media(url: str) -> bytes:
+def download_media(url: str, limit: int = None) -> bytes:
     """
     The audio file from Twilio, into memory. Twilio's media needs the account's credentials, so
     only a twilio.com address over https is ever fetched (the URL arrives in a request body), and
@@ -197,8 +197,8 @@ def download_media(url: str) -> bytes:
         response.raise_for_status()
         for chunk in response.iter_bytes():
             size += len(chunk)
-            if size > stt.MAX_BYTES:
-                raise ValueError("audio file too large")
+            if size > (limit or stt.MAX_BYTES):
+                raise ValueError("file too large")
             chunks.append(chunk)
     return b"".join(chunks)
 

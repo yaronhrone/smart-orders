@@ -8,6 +8,7 @@ const KIND_LABEL: Record<string, string> = {
   order_parse: "פענוח הזמנה",
   modification_parse: "פענוח שינוי בהזמנה",
   price_parse: "פענוח מחירון ספק",
+  document_read: "קריאת תמונה / PDF",
   assistant: "העוזר (צ'אט)",
   other: "אחר",
 };

@@ -699,6 +699,13 @@ def _suggest_and_respond(
     if unavailable_products:
         msg += f"\n\n⚠️ אין ספק שיכול לספק: {', '.join(unavailable_products)} (לא נכלל בהזמנה)"
 
+    from .documents import forget_read_text, read_text_for
+    read_from_file = read_text_for(phone)
+    if read_from_file:
+        # The order came from a picture or PDF: say what was read, so a misread line is seen before אישור.
+        msg += f"\n\n📷 קראתי מהקובץ:\n{read_from_file}"
+        forget_read_text(phone)
+
     if recommended:
         validators.send_with_buttons(phone, msg, "confirm", strip=(ORDER_PROMPT,))
     elif not is_grace_retry and "נשמרת" in msg:

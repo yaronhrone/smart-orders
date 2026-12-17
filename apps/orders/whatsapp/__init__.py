@@ -54,6 +54,7 @@ from .user_flow import (
     notify_customer_of_checkout,
 )
 from .validators import _normalize_phone, _validate_twilio_signature, send_whatsapp_message
+from .documents import accept_document_message, document_media
 from .voice import accept_voice_message, forget_transcript, voice_media
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,11 @@ def whatsapp_webhook(request):
         voice = voice_media(request.POST)
         if voice:
             return accept_voice_message(phone, supplier, *voice)
+
+        # A picture or PDF: a price list or an order list, read by a worker (see documents.py).
+        document = document_media(request.POST)
+        if document:
+            return accept_document_message(phone, supplier, *document)
 
         if supplier:
             payload = request.POST.get("ButtonPayload", "")

@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 logger = logging.getLogger(__name__)
 
 PARSE_KINDS = ("order_parse", "modification_parse", "price_parse")
+# complete_vision() records its calls under this kind (the admin usage page lists it)
+DOCUMENT_KIND = "document_read"
 
 # USD per 1M tokens (input, output). ESTIMATES for the usage page, not an invoice: check the
 # provider's price list and correct here. A model missing from the table is recorded with cost 0.
@@ -254,6 +256,51 @@ def complete_json(prompt: str, openai_client_factory=None, kind: str = "other", 
         data = json.loads(response.choices[0].message.content)
         _attach_result(row, data)
         return data
+    except Exception:
+        if not recorded:
+            record_usage(kind, started, 0, 0, ok=False, message=message)
+        raise
+
+
+def complete_vision(prompt: str, images: list, kind: str = DOCUMENT_KIND, message: str = "") -> str:
+    """
+    One prompt about one or more pictures, answered in plain text. `images` is a list of
+    (content_type, bytes). OpenAI and Anthropic read pictures; DeepSeek's API does not, so that
+    provider is refused here with a clear error instead of a failed call.
+    """
+    import base64
+
+    started = time.monotonic()
+    recorded = False
+    try:
+        name = provider()
+        if name == DEEPSEEK:
+            raise RuntimeError("LLM_PROVIDER=deepseek cannot read pictures: use openai or anthropic for documents")
+        encoded = [(ctype.split(";")[0].strip() or "image/jpeg", base64.b64encode(data).decode("ascii")) for ctype, data in images]
+        if name == ANTHROPIC:
+            content = [{"type": "image", "source": {"type": "base64", "media_type": ctype, "data": b64}} for ctype, b64 in encoded]
+            content.append({"type": "text", "text": prompt})
+            response = _anthropic_create(
+                anthropic_client(), max_tokens=4000, output_config={"effort": "low"},
+                messages=[{"role": "user", "content": content}],
+            )
+            last_usage.update(input=response.usage.input_tokens or 0, output=response.usage.output_tokens or 0)
+            record_usage(kind, started, last_usage["input"], last_usage["output"], message=message)
+            recorded = True
+            return _anthropic_text(response)
+
+        content = [{"type": "image_url", "image_url": {"url": f"data:{ctype};base64,{b64}"}} for ctype, b64 in encoded]
+        content.append({"type": "text", "text": prompt})
+        response = openai_client(timeout=90, max_retries=1).chat.completions.create(
+            model=model(), messages=[{"role": "user", "content": content}], temperature=0, max_tokens=4000,
+        )
+        usage = getattr(response, "usage", None)
+        last_usage.update(
+            input=int(getattr(usage, "prompt_tokens", 0) or 0), output=int(getattr(usage, "completion_tokens", 0) or 0),
+        )
+        record_usage(kind, started, last_usage["input"], last_usage["output"], message=message)
+        recorded = True
+        return (response.choices[0].message.content or "").strip()
     except Exception:
         if not recorded:
             record_usage(kind, started, 0, 0, ok=False, message=message)

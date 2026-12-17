@@ -612,6 +612,11 @@ def _handle_supplier_price_update(phone: str, supplier, body: str) -> HttpRespon
         validators.send_whatsapp_message(phone, f"שגיאה בעיבוד המחירים: {exc}")
         return HttpResponse(status=200)
 
+    return _reply_price_result(phone, result)
+
+
+def _reply_price_result(phone: str, result: dict) -> HttpResponse:
+    """Tell the supplier what an update did (shared by a typed list and a list read from a file)."""
     updated = result["updated"]
     removed = result["removed"]
     skipped = result["skipped"]
@@ -665,6 +670,94 @@ def _handle_supplier_price_update(phone: str, supplier, body: str) -> HttpRespon
     # What was heard goes only on a reply that says something was not recognized.
     validators.send_whatsapp_message(phone, "\n".join(lines) + (heard_suffix(phone) if skipped else ""))
     return HttpResponse(status=200)
+
+
+DOC_CHANGE_WARN = Decimal("0.30")  # a price that moves more than this is flagged ⚠️ in the preview
+_DOC_CONFIRM = {"אישור", "אשר", "מאשר", "אני מאשר", "כן", "אוקי", "אוקיי", "ok", "okay", "👍"}
+_DOC_DECLINE = {"לא", "לא תודה", "no", "ביטול", "בטל"}
+
+
+def preview_document_prices(phone: str, supplier, text: str) -> None:
+    """
+    A price list read from a picture or PDF: nothing is written. The supplier is shown what was read,
+    with the previous price next to each new one (⚠️ when it moved a lot, which usually means a digit
+    was misread), and answers אישור to write it.
+    """
+    from apps.catalog.price_parser import previous_prices, resolve_price_message
+    from .cache import save_document_prices
+
+    try:
+        resolved = resolve_price_message(text)
+    except ValueError as exc:
+        validators.send_whatsapp_message(phone, f"שגיאה בעיבוד המחירים: {exc}")
+        return
+    items, unavailable, unmatched = resolved["items"], resolved["unavailable"], resolved["unmatched"]
+    if not items and not unavailable:
+        validators.send_whatsapp_message(
+            phone, "לא זיהיתי מחירים של מוצרים מהקטלוג בקובץ. אפשר לשלוח תמונה ברורה יותר, או לכתוב את המחירים.",
+        )
+        return
+
+    before = previous_prices(supplier, [i.get("product_name", "") for i in items])
+    lines, valid = [f"📄 קראתי מהקובץ:"], 0
+    for item in items:
+        name = item.get("product_name", "")
+        try:
+            price = Decimal(str(item.get("price", "")).strip())
+            if price <= 0:
+                raise InvalidOperation
+        except InvalidOperation:
+            lines.append(f"  ⚠️ {name}: מחיר לא תקין ({item.get('price')}), לא יעודכן")
+            continue
+        valid += 1
+        old = before.get(name)
+        if old is None:
+            lines.append(f"  • {name}: {fmt_qty(price)}₪ (חדש אצלך)")
+        else:
+            moved = abs(price - old) / old if old else Decimal(0)
+            mark = "⚠️ " if moved > DOC_CHANGE_WARN else ""
+            note = f", שינוי של {int(moved * 100)}%" if mark else ""
+            lines.append(f"  • {mark}{name}: {fmt_qty(price)}₪ (היה {fmt_qty(old)}₪{note})")
+    for entry in unavailable:
+        lines.append(f"  🚫 {entry.get('product_name', '')}: לא זמין")
+    for entry in unmatched:
+        lines.append(f"  ❓ לא זוהה: {entry.get('original', '')}")
+    lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג: כדאי לבדוק שהמספר נקרא נכון.")
+    save_document_prices(phone, resolved, text)
+    validators.send_whatsapp_message(phone, "\n".join(lines))
+
+
+def _handle_document_prices_reply(phone: str, supplier, body: str):
+    """The answer to preview_document_prices. None when nothing waits (or the message is something else)."""
+    from apps.catalog.price_parser import apply_price_changes
+    from apps.orders import hours
+    from .cache import clear_document_prices, get_document_prices
+
+    state = get_document_prices(phone)
+    if not state:
+        return None
+    if cache.get(f"whatsapp_supplier_pending:{phone}"):
+        # An order is waiting for this supplier's answer: its אישור must not write prices.
+        clear_document_prices(phone)
+        validators.send_whatsapp_message(phone, "המחירים שקראתי מהקובץ לא עודכנו כי הגיעה הזמנה לאישור. אפשר לשלוח את הקובץ שוב אחר כך.")
+        return None
+    reply = body.strip().strip("!.").strip().casefold()
+    if reply in _DOC_DECLINE:
+        clear_document_prices(phone)
+        validators.send_whatsapp_message(phone, "בסדר, לא עודכן כלום.")
+        return HttpResponse(status=200)
+    if reply not in _DOC_CONFIRM:
+        if len(reply.split()) > 3 or re.search(r"\d", reply):
+            clear_document_prices(phone)  # a new message of its own (maybe a price list): the preview is dropped
+            return None
+        validators.send_whatsapp_message(phone, "ענה *אישור* לעדכון המחירים מהקובץ, או *לא* כדי לבטל.")
+        return HttpResponse(status=200)
+    clear_document_prices(phone)
+    if not hours.suppliers_open():
+        validators.send_whatsapp_message(phone, "⏰ " + hours.supplier_closed_text())
+        return HttpResponse(status=200)
+    result = apply_price_changes(supplier, state["resolved"], state["message"])
+    return _reply_price_result(phone, result)
 
 
 def _handle_supplier_flow(phone: str, supplier, body: str) -> HttpResponse:
@@ -819,6 +912,10 @@ def _handle_supplier_flow_inner(phone: str, supplier, body: str) -> HttpResponse
         elif body.strip() in ("לא", "no", "No"):
             validators.send_whatsapp_message(phone, "בסדר, ההזמנה נשארת כמו שהיא.")
             return HttpResponse(status=200)
+
+    doc_response = _handle_document_prices_reply(phone, supplier, body)
+    if doc_response is not None:
+        return doc_response
 
     key = f"whatsapp_supplier_pending:{phone}"
     raw = cache.get(key)

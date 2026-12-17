@@ -171,30 +171,11 @@ def _notify_admin_fuzzy_matches(supplier, items: list, original_message: str) ->
         logger.error("שגיאה בשליחת התראה לאדמין: %s", exc)
 
 
-def update_prices_from_message(supplier, message: str) -> dict:
+def resolve_price_message(message: str) -> dict:
     """
-    Parses `message`, matches products to the catalog, updates SupplierProduct rows.
-    Unmatched products are skipped and the admin is notified via WhatsApp.
-    Matches the AI wasn't fully sure about ("fuzzy") are still applied, but also
-    flagged to the admin via WhatsApp so they can double-check.
-
-    Segments that resolve via the exact/alias dictionary (data/product_aliases.json)
-    skip the AI entirely — only what's left over (grade suffixes, typos, unknown
-    products, ambiguous defaults) goes to OpenAI. If everything resolves via the
-    dictionary, no AI call is made at all.
-
-    Products the supplier reports as out of stock (no price — "נגמר", "אין", "אזל"
-    etc.) have their SupplierProduct row deleted, so future orders stop offering
-    this supplier for that product. Sending a new price for it later restores it
-    automatically (see the update_or_create below).
-
-    Returns:
-    {
-        "updated": [{"product_name": str, "price": str, "unit": str}],
-        "removed": [{"product_name": str}],
-        "skipped": [{"product_name": str, "reason": str}],
-        "needs_review": [{"product_name": str, "price": str, "unit": str, "original": str}],
-    }
+    The reading half of update_prices_from_message: what the message says, matched to the catalog,
+    with nothing written. {"items": [{product_name, price, original, confidence}], "unavailable":
+    [{product_name}], "unmatched": [{original, price}]}. Raises ValueError when the AI fails.
     """
     all_products = {p.name: p for p in Product.objects.all()}
     product_names = list(all_products.keys())
@@ -211,6 +192,27 @@ def update_prices_from_message(supplier, message: str) -> dict:
         ai_items = parsed.get("items", [])
         ai_unavailable = parsed.get("unavailable", [])
         ai_unmatched = parsed.get("unmatched", [])
+    return {
+        "items": list(dict_resolved) + list(ai_items),
+        "unavailable": list(dict_unavailable) + list(ai_unavailable),
+        "unmatched": list(ai_unmatched),
+    }
+
+
+def previous_prices(supplier, product_names) -> dict:
+    """{product name: the supplier's current price (Decimal)} for the products that already have one."""
+    rows = SupplierProduct.objects.filter(
+        supplier=supplier, product__name__in=list(product_names), price_per_unit__isnull=False,
+    ).values_list("product__name", "price_per_unit")
+    return {name: price for name, price in rows}
+
+
+def apply_price_changes(supplier, resolved: dict, message: str) -> dict:
+    """The writing half: applies what resolve_price_message returned. Same result shape as update_prices_from_message."""
+    all_products = {p.name: p for p in Product.objects.all()}
+    dict_resolved_and_ai = resolved["items"]
+    unavailable_entries = resolved["unavailable"]
+    ai_unmatched = resolved["unmatched"]
 
     updated = []
     removed = []
@@ -218,7 +220,7 @@ def update_prices_from_message(supplier, message: str) -> dict:
     needs_review = []
     unmatched_for_admin = list(ai_unmatched)
 
-    for entry in dict_unavailable + ai_unavailable:
+    for entry in unavailable_entries:
         name = entry.get("product_name", "").strip()
         product = all_products.get(name)
         if not product:
@@ -227,7 +229,7 @@ def update_prices_from_message(supplier, message: str) -> dict:
         if deleted:
             removed.append({"product_name": name})
 
-    for entry in dict_resolved + ai_items:
+    for entry in dict_resolved_and_ai:
         name = entry.get("product_name", "").strip()
         price_raw = str(entry.get("price", "")).strip()
         original = entry.get("original", "").strip()
@@ -291,3 +293,32 @@ def update_prices_from_message(supplier, message: str) -> dict:
         _notify_admin_fuzzy_matches(supplier, needs_review, message)
 
     return {"updated": updated, "removed": removed, "skipped": skipped, "needs_review": needs_review}
+
+
+def update_prices_from_message(supplier, message: str) -> dict:
+    """
+    Parses `message`, matches products to the catalog, updates SupplierProduct rows.
+    Unmatched products are skipped and the admin is notified via WhatsApp.
+    Matches the AI wasn't fully sure about ("fuzzy") are still applied, but also
+    flagged to the admin via WhatsApp so they can double-check.
+
+    Segments that resolve via the exact/alias dictionary (data/product_aliases.json)
+    skip the AI entirely — only what's left over (grade suffixes, typos, unknown
+    products, ambiguous defaults) goes to OpenAI. If everything resolves via the
+    dictionary, no AI call is made at all.
+
+    Products the supplier reports as out of stock (no price — "נגמר", "אין", "אזל"
+    etc.) have their SupplierProduct row deleted, so future orders stop offering
+    this supplier for that product. Sending a new price for it later restores it
+    automatically (see the update_or_create below).
+
+    Returns:
+    {
+        "updated": [{"product_name": str, "price": str, "unit": str}],
+        "removed": [{"product_name": str}],
+        "skipped": [{"product_name": str, "reason": str}],
+        "needs_review": [{"product_name": str, "price": str, "unit": str, "original": str}],
+    }
+    """
+    resolved = resolve_price_message(message)
+    return apply_price_changes(supplier, resolved, message)

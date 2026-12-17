@@ -217,6 +217,26 @@ def clear_merge_offer(phone: str):
     cache.delete(f"whatsapp_merge_offer:{phone}")
 
 
+DOC_PRICES_TTL = 1800  # a price list read from a file waits half an hour for its אישור
+
+
+def save_document_prices(phone: str, resolved: dict, message: str):
+    """A supplier's price list read from a picture/PDF, waiting for אישור before it is written."""
+    cache.set(
+        f"supplier_doc_prices:{phone}",
+        json.dumps({"resolved": resolved, "message": message}, cls=DecimalEncoder), timeout=DOC_PRICES_TTL,
+    )
+
+
+def get_document_prices(phone: str):
+    raw = cache.get(f"supplier_doc_prices:{phone}")
+    return json.loads(raw) if raw else None
+
+
+def clear_document_prices(phone: str):
+    cache.delete(f"supplier_doc_prices:{phone}")
+
+
 def save_decline_reason_request(phone: str, summary: str = ""):
     """The customer said no to an order offer and was asked why: their next message is the reason.
     `summary` is what was in the declined basket, for the note to the admin."""
