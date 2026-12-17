@@ -12,6 +12,7 @@ it. The file is never stored: it is downloaded into memory, read and dropped.
 import io
 import logging
 import os
+import re
 
 from core import llm
 
@@ -88,6 +89,11 @@ def _prompt(purpose: str, hint: str) -> str:
     )
 
 
+def _unglue(text: str) -> str:
+    """A PDF table's cells come out of the text layer stuck together ("עגבניה5.50"): put a space between letters and digits."""
+    return re.sub(r"(?<=[א-ת])(?=\d)|(?<=\d)(?=[א-ת])", " ", text)
+
+
 def _pdf_text_and_images(data: bytes):
     """(text from the PDF's text layer, the pictures inside its first pages)."""
     from pypdf import PdfReader
@@ -122,7 +128,7 @@ def extract_text(data: bytes, content_type: str, purpose: str, product_names=Non
     if kind == "pdf":
         text, images = _pdf_text_and_images(data)
         if len(text) >= MIN_TEXT_CHARS:
-            return text
+            return _unglue(text)
         if not images:
             raise DocumentError("PDF has no text and no pictures to read")
     else:

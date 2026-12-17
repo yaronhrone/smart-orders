@@ -96,6 +96,9 @@ class VisionTests(SimpleTestCase):
         read.assert_not_called()
         self.assertIn("tomato 5.5", text)
 
+    def test_table_cells_stuck_together_in_a_pdf_are_separated(self):
+        self.assertEqual(vision._unglue("עגבניה5.50\nפלפל אדום9.5\n20ק\"ג"), "עגבניה 5.50\nפלפל אדום 9.5\n20 ק\"ג")
+
     def test_a_pdf_with_nothing_to_read_is_an_error(self):
         with self.assertRaises(vision.DocumentError):
             vision.extract_text(blank_pdf(), "application/pdf", "prices")
