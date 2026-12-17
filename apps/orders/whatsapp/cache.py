@@ -220,12 +220,13 @@ def clear_merge_offer(phone: str):
 DOC_PRICES_TTL = 1800  # a price list read from a file waits half an hour for its אישור
 
 
-def save_document_prices(phone: str, resolved: dict, message: str):
-    """A supplier's price list read from a picture/PDF, waiting for אישור before it is written."""
-    cache.set(
-        f"supplier_doc_prices:{phone}",
-        json.dumps({"resolved": resolved, "message": message}, cls=DecimalEncoder), timeout=DOC_PRICES_TTL,
-    )
+def save_document_prices(phone: str, state: dict):
+    """
+    A supplier's price list read from a picture/PDF, waiting for אישור before it is written. `state` holds
+    "resolved" (what was read), "message" (the text it was read from), "questions" (names still to ask about)
+    and "new_products" (names the supplier said are new, for the admin).
+    """
+    cache.set(f"supplier_doc_prices:{phone}", json.dumps(state, cls=DecimalEncoder), timeout=DOC_PRICES_TTL)
 
 
 def get_document_prices(phone: str):

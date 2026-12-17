@@ -679,27 +679,57 @@ _DOC_DECLINE = {"לא", "לא תודה", "no", "ביטול", "בטל"}
 
 def preview_document_prices(phone: str, supplier, text: str) -> None:
     """
-    A price list read from a picture or PDF: nothing is written. The supplier is shown what was read,
-    with the previous price next to each new one (⚠️ when it moved a lot, which usually means a digit
-    was misread), and answers אישור to write it.
+    A price list read from a picture, PDF or file: nothing is written. Names the system is not sure of are asked
+    about first (see doc_questions.py); then the supplier is shown what was read, with the previous price next
+    to each new one (⚠️ when it moved a lot, which usually means a digit was misread), and answers אישור.
     """
-    from apps.catalog.price_parser import previous_prices, resolve_price_message
-    from .cache import save_document_prices
+    from apps.catalog.models import Product
+    from apps.catalog.price_parser import resolve_price_message
+    from .doc_questions import build_questions
 
     try:
         resolved = resolve_price_message(text)
     except ValueError as exc:
         validators.send_whatsapp_message(phone, f"שגיאה בעיבוד המחירים: {exc}")
         return
-    items, unavailable, unmatched = resolved["items"], resolved["unavailable"], resolved["unmatched"]
-    if not items and not unavailable:
+    if not resolved["items"] and not resolved["unavailable"] and not resolved["unmatched"]:
         validators.send_whatsapp_message(
             phone, "לא זיהיתי מחירים של מוצרים מהקטלוג בקובץ. אפשר לשלוח תמונה ברורה יותר, או לכתוב את המחירים.",
         )
         return
+    resolved, questions = build_questions(resolved, Product.objects.values_list("name", flat=True))
+    state = {"resolved": resolved, "message": text, "questions": questions, "new_products": []}
+    _continue_document_prices(phone, supplier, state)
+
+
+def _continue_document_prices(phone: str, supplier, state: dict) -> None:
+    """Ask the next open question, or show the preview when there are none left."""
+    from .cache import save_document_prices
+    from .doc_questions import question_text
+
+    save_document_prices(phone, state)
+    if state["questions"]:
+        remaining = len(state["questions"])
+        suffix = f"\n({remaining} שאלות נוספות אחריה)" if remaining > 1 else ""
+        validators.send_whatsapp_message(phone, "❓ " + question_text(state["questions"][0]) + suffix)
+        return
+    _send_document_preview(phone, supplier, state)
+
+
+def _send_document_preview(phone: str, supplier, state: dict) -> None:
+    from apps.catalog.price_parser import previous_prices
+    from .cache import clear_document_prices
+
+    resolved = state["resolved"]
+    items = [i for i in resolved["items"] if not i.get("skip")]
+    unavailable, new_products = resolved["unavailable"], state.get("new_products", [])
+    if not items and not unavailable and not new_products:
+        clear_document_prices(phone)
+        validators.send_whatsapp_message(phone, "לא נשאר מה לעדכן, לא עודכן כלום.")
+        return
 
     before = previous_prices(supplier, [i.get("product_name", "") for i in items])
-    lines, valid = [f"📄 קראתי מהקובץ:"], 0
+    lines = ["📄 קראתי מהקובץ:"]
     for item in items:
         name = item.get("product_name", "")
         try:
@@ -709,32 +739,30 @@ def preview_document_prices(phone: str, supplier, text: str) -> None:
         except InvalidOperation:
             lines.append(f"  ⚠️ {name}: מחיר לא תקין ({item.get('price')}), לא יעודכן")
             continue
-        valid += 1
         old = before.get(name)
-        # The name was a guess ("פלפל" became "פלפל אדום"): say what the file actually says.
-        guessed = item.get("confidence") == "fuzzy" and item.get("original")
-        said = f' — בקובץ כתוב: "{item["original"]}"' if guessed else ""
-        flag = "❓ " if guessed else ""
         if old is None:
-            lines.append(f"  • {flag}{name}: {fmt_qty(price)}₪ (חדש אצלך){said}")
+            lines.append(f"  • {name}: {fmt_qty(price)}₪ (חדש אצלך)")
         else:
             moved = abs(price - old) / old if old else Decimal(0)
             mark = "⚠️ " if moved > DOC_CHANGE_WARN else ""
             note = f", שינוי של {int(moved * 100)}%" if mark else ""
-            lines.append(f"  • {flag}{mark}{name}: {fmt_qty(price)}₪ (היה {fmt_qty(old)}₪{note}){said}")
+            lines.append(f"  • {mark}{name}: {fmt_qty(price)}₪ (היה {fmt_qty(old)}₪{note})")
     for entry in unavailable:
         lines.append(f"  🚫 {entry.get('product_name', '')}: לא זמין")
-    for entry in unmatched:
-        lines.append(f"  ❓ לא זוהה: {entry.get('original', '')}")
-    lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג, ❓ מסמן שם שהמערכת ניחשה: כדאי לבדוק.")
-    save_document_prices(phone, resolved, text)
+    for entry in new_products:
+        lines.append(f"  🆕 {entry['name']}: {fmt_qty(Decimal(str(entry['price'])))}₪ — מוצר חדש, יתעדכן אחרי אישור המנהל")
+    lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג: כדאי לבדוק שהמספר נקרא נכון.")
+    state["questions"] = []
+    from .cache import save_document_prices
+    save_document_prices(phone, state)
     validators.send_whatsapp_message(phone, "\n".join(lines))
 
 
 def _handle_document_prices_reply(phone: str, supplier, body: str):
-    """The answer to preview_document_prices. None when nothing waits (or the message is something else)."""
+    """The answer to a question or to the preview of preview_document_prices. None when nothing waits (or the message is something else)."""
     from apps.catalog.price_parser import apply_price_changes
     from apps.orders import hours
+    from . import doc_questions
     from .cache import clear_document_prices, get_document_prices
 
     state = get_document_prices(phone)
@@ -746,22 +774,45 @@ def _handle_document_prices_reply(phone: str, supplier, body: str):
         validators.send_whatsapp_message(phone, "המחירים שקראתי מהקובץ לא עודכנו כי הגיעה הזמנה לאישור. אפשר לשלוח את הקובץ שוב אחר כך.")
         return None
     reply = body.strip().strip("!.").strip().casefold()
+    if len(reply.split()) > 3 or re.search(r"\d", reply):
+        clear_document_prices(phone)  # a new message of its own (maybe a price list): what waited is dropped
+        return None
+
+    if state.get("questions"):
+        if reply in {"אישור", "אשר", "מאשר", "אני מאשר"}:
+            validators.send_whatsapp_message(phone, "קודם צריך לענות על השאלה:\n" + doc_questions.question_text(state["questions"][0]))
+            return HttpResponse(status=200)
+        if not doc_questions.answer(state, reply):
+            validators.send_whatsapp_message(phone, "לא הבנתי. " + doc_questions.question_text(state["questions"][0]))
+            return HttpResponse(status=200)
+        _continue_document_prices(phone, supplier, state)
+        return HttpResponse(status=200)
+
     if reply in _DOC_DECLINE:
         clear_document_prices(phone)
         validators.send_whatsapp_message(phone, "בסדר, לא עודכן כלום.")
         return HttpResponse(status=200)
     if reply not in _DOC_CONFIRM:
-        if len(reply.split()) > 3 or re.search(r"\d", reply):
-            clear_document_prices(phone)  # a new message of its own (maybe a price list): the preview is dropped
-            return None
         validators.send_whatsapp_message(phone, "ענה *אישור* לעדכון המחירים מהקובץ, או *לא* כדי לבטל.")
         return HttpResponse(status=200)
     clear_document_prices(phone)
     if not hours.suppliers_open():
         validators.send_whatsapp_message(phone, "⏰ " + hours.supplier_closed_text())
         return HttpResponse(status=200)
-    result = apply_price_changes(supplier, state["resolved"], state["message"])
-    return _reply_price_result(phone, result)
+    resolved = {**state["resolved"], "items": [i for i in state["resolved"]["items"] if not i.get("skip")]}
+    new_products = state.get("new_products", [])
+    if resolved["items"] or resolved["unavailable"]:
+        response = _reply_price_result(phone, apply_price_changes(supplier, resolved, state["message"]))
+    else:
+        response = HttpResponse(status=200)
+    if new_products:
+        from apps.catalog.product_requests import create_requests
+        create_requests(supplier, new_products)
+        validators.send_whatsapp_message(
+            phone, "🆕 שלחתי למנהל בקשה לאשר מוצר חדש: " + ", ".join(p["name"] for p in new_products)
+            + ". אעדכן אותך כשיאשר.",
+        )
+    return response
 
 
 def _handle_supplier_flow(phone: str, supplier, body: str) -> HttpResponse:

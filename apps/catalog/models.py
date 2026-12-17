@@ -81,3 +81,28 @@ class SupplierProduct(models.Model):
 
     def __str__(self):
         return f"{self.supplier.name} - {self.product.name}: ₪{self.price_per_unit}"
+
+
+class ProductRequest(models.Model):
+    """
+    A supplier named a product that is not in the catalog and said it is new. Nothing is created until the
+    admin approves it on WhatsApp (see apps/catalog/product_requests.py): then the product is added and the
+    supplier's price for it is set.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "ממתין"
+        APPROVED = "approved", "אושר"
+        REJECTED = "rejected", "נדחה"
+
+    supplier = models.ForeignKey(Supplier, on_delete=models.CASCADE, related_name="product_requests")
+    name = models.CharField(max_length=100, help_text="As the supplier wrote it")
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    unit = models.CharField(max_length=10, choices=Unit.choices, default=Unit.KG)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    final_name = models.CharField(max_length=100, blank=True, help_text="The name the admin approved")
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.name} ({self.supplier}) — {self.get_status_display()}"

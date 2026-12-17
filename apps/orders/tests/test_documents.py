@@ -440,6 +440,192 @@ class SupplierDocumentTests(TestCase):
         self.assertIn("גדול מדי", sent_texts(mock_send)[0])
 
 
+# ─────────────── a supplier's file: names the system is not sure of are asked about ───────────────
+
+ADMIN = "+972509990000"
+
+
+@override_settings(CACHES=LOCMEM_CACHE, DEBUG=True, TWILIO_SKIP_SIGNATURE_VALIDATION=True, ADMIN_WHATSAPP_NUMBER=ADMIN)
+class SupplierDocumentQuestionTests(TestCase):
+
+    def setUp(self):
+        cache.clear()
+        self.red = make_product("פלפל אדום")
+        self.green = make_product("פלפל ירוק")
+        self.dry = make_product("בצל יבש")
+        self.purple = make_product("בצל סגול")
+        self.lettuce = make_product("חסה")
+        self.supplier = make_supplier("ספק א")
+        self.phone = self.supplier.whatsapp_number
+
+    def _read(self, items=(), unmatched=()):
+        resolved = {"items": list(items), "unavailable": [], "unmatched": list(unmatched)}
+        with patch("apps.catalog.price_parser.resolve_price_message", return_value=resolved), \
+                patch("apps.orders.whatsapp.documents.download_media", return_value=b"x"), \
+                patch("core.vision.extract_text", return_value="x"):
+            documents.process_document_message(self.phone, self.supplier.id, MEDIA, JPEG)
+
+    def _say(self, body, phone=None):
+        return self.client.post("/whatsapp/webhook/", {"From": f"whatsapp:{phone or self.phone}", "Body": body})
+
+    def _has_price(self, product):
+        return SupplierProduct.objects.filter(supplier=self.supplier, product=product).exists()
+
+    @patch(SEND)
+    def test_a_pepper_without_a_colour_asks_which_pepper(self, mock_send):
+        self._read([{"product_name": "פלפל אדום", "price": "9", "original": "פלפל 9", "confidence": "fuzzy"}])
+        question = sent_texts(mock_send)[-1]
+        self.assertIn("איזה פלפל", question)
+        self.assertIn("אדום", question)
+        self.assertIn("ירוק", question)
+        self.assertFalse(self._has_price(self.red))
+        self._say("ירוק")
+        self.assertIn("פלפל ירוק: 9₪", sent_texts(mock_send)[-1])
+        self._say("אישור")
+        self.assertTrue(self._has_price(self.green))
+        self.assertFalse(self._has_price(self.red))
+
+    @patch(SEND)
+    def test_an_onion_without_a_colour_is_asked_even_when_the_dictionary_knew_it(self, mock_send):
+        self._read([{"product_name": "בצל יבש", "price": "3", "original": "בצל", "confidence": "exact"}])
+        self.assertIn("איזה בצל", sent_texts(mock_send)[-1])
+        self._say("סגול")
+        self._say("אישור")
+        self.assertTrue(self._has_price(self.purple))
+        self.assertFalse(self._has_price(self.dry))
+
+    @patch(SEND)
+    def test_a_named_kind_is_not_asked(self, mock_send):
+        self._read([{"product_name": "בצל סגול", "price": "3.8", "original": "בצל סגול", "confidence": "exact"}])
+        self.assertIn("*אישור*", sent_texts(mock_send)[-1])
+        self.assertNotIn("איזה", sent_texts(mock_send)[-1])
+
+    @patch(SEND)
+    def test_a_reply_that_is_not_a_kind_asks_again(self, mock_send):
+        self._read([{"product_name": "בצל יבש", "price": "3", "original": "בצל", "confidence": "exact"}])
+        self._say("אולי")
+        self.assertIn("לא הבנתי", sent_texts(mock_send)[-1])
+        self._say("אישור")  # not an answer: the question stays
+        self.assertIn("קודם צריך לענות", sent_texts(mock_send)[-1])
+        self.assertFalse(self._has_price(self.dry))
+
+    @patch(SEND)
+    def test_skipping_a_pepper_leaves_it_out(self, mock_send):
+        self._read([
+            {"product_name": "פלפל אדום", "price": "9", "original": "פלפל", "confidence": "fuzzy"},
+            {"product_name": "חסה", "price": "4", "original": "חסה", "confidence": "exact"},
+        ])
+        self._say("דלג")
+        self._say("אישור")
+        self.assertTrue(self._has_price(self.lettuce))
+        self.assertFalse(self._has_price(self.red))
+
+    @patch(SEND)
+    def test_a_misspelling_asks_did_you_mean(self, mock_send):
+        self._read(unmatched=[{"original": "חסא", "price": "4"}])
+        self.assertIn("התכוונת ל*חסה*", sent_texts(mock_send)[-1])
+        self._say("כן")
+        self.assertIn("חסה: 4₪", sent_texts(mock_send)[-1])
+        self._say("אישור")
+        self.assertTrue(self._has_price(self.lettuce))
+
+    @patch(SEND)
+    def test_not_what_was_meant_becomes_a_new_product_question(self, mock_send):
+        self._read(unmatched=[{"original": "חסא", "price": "4"}])
+        self._say("לא")
+        self.assertIn("מוצר חדש", sent_texts(mock_send)[-1])
+        self.assertIn("לאישור המנהל", sent_texts(mock_send)[-1])
+
+    @patch(SEND)
+    def test_a_new_product_goes_to_the_admin_and_waits(self, mock_send):
+        from apps.catalog.models import Product, ProductRequest
+
+        self._read(
+            items=[{"product_name": "חסה", "price": "4", "original": "חסה", "confidence": "exact"}],
+            unmatched=[{"original": "תפוז 6", "price": "6"}],
+        )
+        self.assertIn("מוצר חדש", sent_texts(mock_send)[-1])
+        self._say("כן")
+        self.assertIn("🆕 תפוז: 6₪", sent_texts(mock_send)[-1])
+        self._say("אישור")
+        # the other prices are written at once; the new product only asks the admin
+        self.assertTrue(self._has_price(self.lettuce))
+        self.assertFalse(Product.objects.filter(name="תפוז").exists())
+        request = ProductRequest.objects.get()
+        self.assertEqual((request.name, request.price, request.status), ("תפוז", Decimal("6"), "pending"))
+        to_admin = [call.args[1] for call in mock_send.call_args_list if call.args[0] == ADMIN]
+        self.assertEqual(len(to_admin), 1)
+        self.assertIn(f"#{request.id}", to_admin[0])
+        self.assertIn("תפוז", to_admin[0])
+
+    @patch(SEND)
+    def test_the_admin_approves_and_the_product_and_price_appear(self, mock_send):
+        from apps.catalog.models import Product, ProductRequest
+
+        self._read(unmatched=[{"original": "תפוז", "price": "6"}])
+        self._say("כן")
+        self._say("אישור")
+        request = ProductRequest.objects.get()
+        self._say(f"אישור {request.id}", phone=ADMIN)
+        product = Product.objects.get(name="תפוז")
+        self.assertEqual(SupplierProduct.objects.get(supplier=self.supplier, product=product).price_per_unit, Decimal("6"))
+        request.refresh_from_db()
+        self.assertEqual(request.status, "approved")
+        told = " ".join(call.args[1] for call in mock_send.call_args_list if call.args[0] == self.phone)
+        self.assertIn("המוצר החדש אושר", told)
+
+    @patch(SEND)
+    def test_the_admin_can_rename_and_set_the_unit(self, mock_send):
+        from apps.catalog.models import Product, ProductAlias, ProductRequest
+
+        self._read(unmatched=[{"original": "כוסברא", "price": "3"}])
+        self._say("כן")
+        self._say("אישור")
+        request = ProductRequest.objects.get()
+        self._say(f"אישור {request.id} כוסברה אגודה", phone=ADMIN)
+        product = Product.objects.get(name="כוסברה")
+        self.assertEqual(product.unit, "bundle")
+        self.assertTrue(ProductAlias.objects.filter(alias="כוסברא", product=product).exists())
+
+    @patch(SEND)
+    def test_the_admin_rejects(self, mock_send):
+        from apps.catalog.models import Product, ProductRequest
+
+        self._read(unmatched=[{"original": "תפוז", "price": "6"}])
+        self._say("כן")
+        self._say("אישור")
+        request = ProductRequest.objects.get()
+        self._say(f"דחה {request.id}", phone=ADMIN)
+        request.refresh_from_db()
+        self.assertEqual(request.status, "rejected")
+        self.assertFalse(Product.objects.filter(name="תפוז").exists())
+
+    @patch(SEND)
+    def test_no_to_a_new_product_asks_nobody(self, mock_send):
+        from apps.catalog.models import ProductRequest
+
+        self._read(
+            items=[{"product_name": "חסה", "price": "4", "original": "חסה", "confidence": "exact"}],
+            unmatched=[{"original": "תפוז", "price": "6"}],
+        )
+        self._say("לא")
+        self._say("אישור")
+        self.assertFalse(ProductRequest.objects.exists())
+        self.assertTrue(self._has_price(self.lettuce))
+
+    @patch(SEND)
+    def test_only_the_admin_can_decide(self, mock_send):
+        from apps.catalog.models import ProductRequest
+
+        self._read(unmatched=[{"original": "תפוז", "price": "6"}])
+        self._say("כן")
+        self._say("אישור")
+        request = ProductRequest.objects.get()
+        self._say(f"אישור {request.id}")  # the supplier, not the admin
+        request.refresh_from_db()
+        self.assertEqual(request.status, "pending")
+
+
 # ─────────────────────── the worker: a customer's order list ───────────────────────
 
 @override_settings(CACHES=LOCMEM_CACHE, DEBUG=True, TWILIO_SKIP_SIGNATURE_VALIDATION=True)
@@ -458,7 +644,6 @@ class CustomerDocumentTests(TestCase):
             documents.process_document_message(PHONE, None, MEDIA, JPEG)
         return extract
 
-    @patch.dict("os.environ", {"DOC_AUTO_CONFIRM": "0"})
     @patch(SEND)
     @patch("apps.orders.order_parser.parse_customer_order")
     def test_a_photographed_list_becomes_the_usual_offer_with_what_was_read(self, mock_parse, mock_send):
@@ -472,10 +657,9 @@ class CustomerDocumentTests(TestCase):
         self.assertIn("📷 קראתי מהקובץ:\n5 קילו עגבניה", message)
         self.assertIsNone(documents.read_text_for(PHONE))  # said once
 
-    @patch.dict("os.environ", {"DOC_AUTO_CONFIRM": "0"})
     @patch(SEND)
     @patch("apps.orders.order_parser.parse_customer_order")
-    def test_with_auto_confirm_off_nothing_is_ordered_until_אישור(self, mock_parse, mock_send):
+    def test_nothing_is_ordered_until_אישור(self, mock_parse, mock_send):
         from apps.orders.models import OrderRequest
 
         mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("5")}]
@@ -485,41 +669,24 @@ class CustomerDocumentTests(TestCase):
 
     @patch(SEND)
     @patch("apps.orders.order_parser.parse_customer_order")
-    def test_a_clean_list_is_placed_without_asking_again(self, mock_parse, mock_send):
+    def test_a_clean_list_still_waits_for_the_customer(self, mock_parse, mock_send):
         from apps.orders.models import OrderRequest
 
         mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("5")}]
         self._read("5 קילו עגבניה")
         _flush_draft(PHONE)
-        texts = sent_texts(mock_send)
-        self.assertTrue(any("קראתי מהקובץ" in t and "שולח את ההזמנה" in t for t in texts), texts)
-        self.assertTrue(any("אושר" in t for t in texts), texts)
-        self.assertTrue(OrderRequest.objects.exists())
-        self.assertNotIn("*אישור*", texts[-1])
+        self.assertIn("*אישור*", sent_texts(mock_send)[-1])
+        self.assertFalse(OrderRequest.objects.exists())
 
     @patch(SEND)
     @patch("apps.orders.order_parser.parse_customer_order")
-    def test_an_unrecognized_line_still_asks(self, mock_parse, mock_send):
-        from apps.orders.models import OrderRequest
-
+    def test_an_unrecognized_line_is_shown_before_asking(self, mock_parse, mock_send):
         mock_parse.return_value = [
             {"product_name": "עגבניה", "quantity": Decimal("5")}, {"product_name": "תפוזים", "quantity": Decimal("1")},
         ]
         self._read("5 עגבניה\nתפוזים")
         _flush_draft(PHONE)
         self.assertIn("לא זוהה: תפוזים", sent_texts(mock_send)[-1])
-        self.assertFalse(OrderRequest.objects.exists())
-
-    @patch(SEND)
-    @patch("apps.orders.order_parser.parse_customer_order")
-    def test_a_huge_quantity_still_asks(self, mock_parse, mock_send):
-        from apps.orders.models import OrderRequest
-
-        mock_parse.return_value = [{"product_name": "עגבניה", "quantity": Decimal("500")}]
-        self._read("500 עגבניה")
-        _flush_draft(PHONE)
-        self.assertIn("אישור", sent_texts(mock_send)[-1])
-        self.assertFalse(OrderRequest.objects.exists())
 
     @patch(SEND)
     def test_a_picture_without_an_order_says_so(self, mock_send):

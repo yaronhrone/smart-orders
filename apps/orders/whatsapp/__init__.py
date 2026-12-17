@@ -91,6 +91,15 @@ def whatsapp_webhook(request):
         if voice:
             return accept_voice_message(phone, supplier, *voice)
 
+        # The admin answering a supplier's new-product request ("אישור 7" / "דחה 7").
+        from apps.catalog.product_requests import handle_admin_reply, is_admin_phone
+        if is_admin_phone(phone):
+            admin_answer = handle_admin_reply(body)
+            if admin_answer:
+                from . import validators
+                validators.send_whatsapp_message(phone, admin_answer)
+                return HttpResponse(status=200)
+
         # A picture or PDF: a price list or an order list, read by a worker (see documents.py).
         document = document_media(request.POST)
         if document:
