@@ -460,11 +460,11 @@ class SupplierDocumentQuestionTests(TestCase):
         self.supplier = make_supplier("ספק א")
         self.phone = self.supplier.whatsapp_number
 
-    def _read(self, items=(), unmatched=()):
+    def _read(self, items=(), unmatched=(), text="x"):
         resolved = {"items": list(items), "unavailable": [], "unmatched": list(unmatched)}
         with patch("apps.catalog.price_parser.resolve_price_message", return_value=resolved), \
                 patch("apps.orders.whatsapp.documents.download_media", return_value=b"x"), \
-                patch("core.vision.extract_text", return_value="x"):
+                patch("core.vision.extract_text", return_value=text):
             documents.process_document_message(self.phone, self.supplier.id, MEDIA, JPEG)
 
     def _say(self, body, phone=None):
@@ -530,6 +530,25 @@ class SupplierDocumentQuestionTests(TestCase):
         self.assertIn("חסה: 4₪", sent_texts(mock_send)[-1])
         self._say("אישור")
         self.assertTrue(self._has_price(self.lettuce))
+
+    @patch(SEND)
+    def test_a_line_without_a_usable_price_is_not_asked_about(self, mock_send):
+        self._read(
+            items=[{"product_name": "חסה", "price": "4", "original": "חסה", "confidence": "exact"}],
+            unmatched=[{"original": "מוצר מחיר", "price": ""}, {"original": "אפרסק 12 ב", "price": "X.XX"}],
+        )
+        message = sent_texts(mock_send)[-1]
+        self.assertIn("*אישור*", message)
+        self.assertNotIn("לא הבנתי: מוצר מחיר", message)  # a header is left out
+        self.assertIn("לא הבנתי: אפרסק 12 ב", message)  # a line with digits is shown
+        self._say("אישור")
+        self.assertNotIn("לא זוהה", sent_texts(mock_send)[-1])  # said once, in the preview
+
+    @patch(SEND)
+    def test_a_price_the_model_lost_is_read_back_from_the_text(self, mock_send):
+        self._read(unmatched=[{"original": "תפוז", "price": ""}], text="חסה 4, תפוז 6")
+        self.assertIn("מוצר חדש", sent_texts(mock_send)[-1])
+        self.assertIn("(6₪)", sent_texts(mock_send)[-1])
 
     @patch(SEND)
     def test_not_what_was_meant_becomes_a_new_product_question(self, mock_send):

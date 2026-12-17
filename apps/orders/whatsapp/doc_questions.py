@@ -11,6 +11,7 @@ catalog or to prices until the supplier's final אישור, and a new product on
 """
 import difflib
 import re
+from decimal import Decimal, InvalidOperation
 
 from apps.catalog.product_matcher import _match_candidate, _normalize, list_ambiguous_families
 
@@ -36,7 +37,22 @@ def _is_bare_root(original: str, root: str) -> bool:
     return text in {base, base + "ים", base + "ות", "ה" + base}
 
 
-def build_questions(resolved: dict, product_names) -> tuple:
+def _valid_price(value) -> bool:
+    try:
+        return Decimal(str(value).strip()) > 0
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def _price_from_message(original: str, message: str):
+    """The model sometimes loses the price of a line it could not match: read it back from the text."""
+    if not original or not message:
+        return ""
+    found = re.search(re.escape(original.strip()) + r"[^\d\n,]{0,8}(\d+(?:[.,]\d+)?)", message)
+    return found.group(1).replace(",", ".") if found else ""
+
+
+def build_questions(resolved: dict, product_names, message: str = "") -> tuple:
     """
     (resolved without the unsure names, questions). Every item whose name is a guess, a bare family root or not
     in the catalog becomes a question; an unmatched line with a close catalog name asks "did you mean?" first.
@@ -62,16 +78,25 @@ def build_questions(resolved: dict, product_names) -> tuple:
             questions.append({"kind": "confirm", "item": len(items), "name": name, "original": original})
         items.append(dict(item))
 
+    no_price = []
     for entry in unmatched:
         original = entry.get("original", "")
         price = entry.get("price", "")
+        if not _valid_price(price):
+            price = _price_from_message(clean_name(original) or original, message)
+        if not _valid_price(price):
+            # a header or a line without a price: nothing to update or to ask the admin about. A line with
+            # digits is shown as not understood; a plain header ("מוצר מחיר") is left out.
+            if re.search(r"\d", original):
+                no_price.append(entry)
+            continue
         guess = difflib.get_close_matches(clean_name(original), names, n=1, cutoff=_CLOSE_CUTOFF)
         if guess:
             questions.append({"kind": "confirm_unmatched", "name": guess[0], "original": original, "price": price})
         else:
             questions.append({"kind": "new", "original": original, "price": price})
 
-    return {**resolved, "items": items, "unmatched": []}, questions
+    return {**resolved, "items": items, "unmatched": no_price}, questions
 
 
 def question_text(q: dict) -> str:

@@ -700,7 +700,7 @@ def preview_document_prices(phone: str, supplier, text: str, source: str = "file
                 phone, "לא זיהיתי מחירים בהודעה. נסה לשלוח כגון:\nעגבניות 3.50, מלפפון 2.00" + heard_suffix(phone),
             )
         return
-    resolved, questions = build_questions(resolved, Product.objects.values_list("name", flat=True))
+    resolved, questions = build_questions(resolved, Product.objects.values_list("name", flat=True), text)
     state = {"resolved": resolved, "message": text, "questions": questions, "new_products": [], "source": source}
     _continue_document_prices(phone, supplier, state)
 
@@ -752,6 +752,8 @@ def _send_document_preview(phone: str, supplier, state: dict) -> None:
             lines.append(f"  • {mark}{name}: {fmt_qty(price)}₪ (היה {fmt_qty(old)}₪{note})")
     for entry in unavailable:
         lines.append(f"  🚫 {entry.get('product_name', '')}: לא זמין")
+    for entry in resolved.get("unmatched", []):
+        lines.append(f"  ❓ לא הבנתי: {entry.get('original', '')} (בלי מחיר ברור, לא יעודכן)")
     for entry in new_products:
         lines.append(f"  🆕 {entry['name']}: {fmt_qty(Decimal(str(entry['price'])))}₪ — מוצר חדש, יתעדכן אחרי אישור המנהל")
     lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג: כדאי לבדוק שהמספר נקרא נכון.")
@@ -802,7 +804,8 @@ def _handle_document_prices_reply(phone: str, supplier, body: str):
     if not hours.suppliers_open():
         validators.send_whatsapp_message(phone, "⏰ " + hours.supplier_closed_text())
         return HttpResponse(status=200)
-    resolved = {**state["resolved"], "items": [i for i in state["resolved"]["items"] if not i.get("skip")]}
+    # "unmatched" was already shown in the preview (and asked about); it must not be reported or sent to the admin again
+    resolved = {**state["resolved"], "items": [i for i in state["resolved"]["items"] if not i.get("skip")], "unmatched": []}
     new_products = state.get("new_products", [])
     if resolved["items"] or resolved["unavailable"]:
         response = _reply_price_result(phone, apply_price_changes(supplier, resolved, state["message"]))
