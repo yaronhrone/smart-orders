@@ -293,19 +293,16 @@ class SupplierWhatsAppHoursTests(LimitOnMixin, TestCase):
         return self.client.post("/whatsapp/webhook/", {"From": f"whatsapp:{self.supplier.whatsapp_number}", "Body": body})
 
     @patch(SEND)
-    @patch("apps.catalog.price_parser.update_prices_from_message")
-    def test_prices_are_updated_between_03_and_10(self, mock_update, mock_send):
-        mock_update.return_value = {
-            "updated": [{"product_name": "עגבניה", "price": "4.5", "unit": 'ק"ג'}], "removed": [], "skipped": [],
-        }
+    @patch("apps.orders.whatsapp.supplier_flow.preview_document_prices")
+    def test_prices_are_read_between_03_and_10(self, mock_preview, mock_send):
         for h, m in [(3, 0), (9, 59)]:
-            mock_update.reset_mock()
+            mock_preview.reset_mock()
             with at(h, m):
                 self._post("עגבניה 4.5")
-            mock_update.assert_called_once()
+            mock_preview.assert_called_once()
 
     @patch(SEND)
-    @patch("apps.catalog.price_parser.update_prices_from_message")
+    @patch("apps.orders.whatsapp.supplier_flow.preview_document_prices")
     def test_a_price_message_outside_the_hours_gets_the_note_and_changes_nothing(self, mock_update, mock_send):
         for h, m in [(2, 59), (10, 0), (15, 0), (22, 30)]:
             mock_send.reset_mock()

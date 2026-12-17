@@ -78,10 +78,10 @@ def question_text(q: dict) -> str:
     original = q.get("original", "")
     if q["kind"] == "family":
         options = ", ".join(c[len(q["root"]):].strip() for c in q["candidates"])
-        return (f"בקובץ כתוב \"{original}\" ({q['price']}₪). איזה {q['root']} זה? {options}\n"
+        return (f"כתוב \"{original}\" ({q['price']}₪). איזה {q['root']} זה? {options}\n"
                 "ענה עם הסוג, או *דלג* כדי לא לעדכן אותו.")
     if q["kind"] in ("confirm", "confirm_unmatched"):
-        return f"בקובץ כתוב \"{original}\". התכוונת ל*{q['name']}*? ענה *כן* או *לא*."
+        return f"כתוב \"{original}\". התכוונת ל*{q['name']}*? ענה *כן* או *לא*."
     return (f"\"{original}\" ({q['price']}₪) לא נמצא אצלנו בקטלוג. זה הירק שרצית באמת?\n"
             "אם זה מוצר חדש ענה *כן* — הוא יועבר לאישור המנהל, והמחיר יתעדכן אחרי שיאשר. "
             "ענה *לא* כדי לדלג עליו.")

@@ -597,8 +597,10 @@ def _parse_supplier_reply(body: str, products: list) -> tuple[dict, list]:
 
 
 def _handle_supplier_price_update(phone: str, supplier, body: str) -> HttpResponse:
-    """Supplier sent a price list (no pending order). Parse and update DB."""
-    from apps.catalog.price_parser import update_prices_from_message
+    """
+    Supplier sent a price list (typed or spoken; no pending order). Nothing is written: unsure names are asked
+    about, then the supplier is shown what was understood and the prices change only after his אישור.
+    """
     from apps.orders import hours
 
     if not hours.suppliers_open():
@@ -606,13 +608,8 @@ def _handle_supplier_price_update(phone: str, supplier, body: str) -> HttpRespon
         validators.send_whatsapp_message(phone, "⏰ " + hours.supplier_closed_text())
         return HttpResponse(status=200)
 
-    try:
-        result = update_prices_from_message(supplier, body)
-    except ValueError as exc:
-        validators.send_whatsapp_message(phone, f"שגיאה בעיבוד המחירים: {exc}")
-        return HttpResponse(status=200)
-
-    return _reply_price_result(phone, result)
+    preview_document_prices(phone, supplier, body, source="message")
+    return HttpResponse(status=200)
 
 
 def _reply_price_result(phone: str, result: dict) -> HttpResponse:
@@ -677,7 +674,7 @@ _DOC_CONFIRM = {"אישור", "אשר", "מאשר", "אני מאשר", "כן", "
 _DOC_DECLINE = {"לא", "לא תודה", "no", "ביטול", "בטל"}
 
 
-def preview_document_prices(phone: str, supplier, text: str) -> None:
+def preview_document_prices(phone: str, supplier, text: str, source: str = "file") -> None:
     """
     A price list read from a picture, PDF or file: nothing is written. Names the system is not sure of are asked
     about first (see doc_questions.py); then the supplier is shown what was read, with the previous price next
@@ -693,12 +690,18 @@ def preview_document_prices(phone: str, supplier, text: str) -> None:
         validators.send_whatsapp_message(phone, f"שגיאה בעיבוד המחירים: {exc}")
         return
     if not resolved["items"] and not resolved["unavailable"] and not resolved["unmatched"]:
-        validators.send_whatsapp_message(
-            phone, "לא זיהיתי מחירים של מוצרים מהקטלוג בקובץ. אפשר לשלוח תמונה ברורה יותר, או לכתוב את המחירים.",
-        )
+        if source == "file":
+            validators.send_whatsapp_message(
+                phone, "לא זיהיתי מחירים של מוצרים מהקטלוג בקובץ. אפשר לשלוח תמונה ברורה יותר, או לכתוב את המחירים.",
+            )
+        else:
+            from .voice import heard_suffix
+            validators.send_whatsapp_message(
+                phone, "לא זיהיתי מחירים בהודעה. נסה לשלוח כגון:\nעגבניות 3.50, מלפפון 2.00" + heard_suffix(phone),
+            )
         return
     resolved, questions = build_questions(resolved, Product.objects.values_list("name", flat=True))
-    state = {"resolved": resolved, "message": text, "questions": questions, "new_products": []}
+    state = {"resolved": resolved, "message": text, "questions": questions, "new_products": [], "source": source}
     _continue_document_prices(phone, supplier, state)
 
 
@@ -729,7 +732,7 @@ def _send_document_preview(phone: str, supplier, state: dict) -> None:
         return
 
     before = previous_prices(supplier, [i.get("product_name", "") for i in items])
-    lines = ["📄 קראתי מהקובץ:"]
+    lines = ["📄 קראתי מהקובץ:" if state.get("source", "file") == "file" else "📋 הבנתי מההודעה:"]
     for item in items:
         name = item.get("product_name", "")
         try:

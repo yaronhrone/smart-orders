@@ -2038,41 +2038,42 @@ class SupplierPriceUpdateFlowTests(TestCase):
         })
 
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
-    @patch("apps.catalog.price_parser.update_prices_from_message")
-    def test_no_pending_order_routes_to_price_update(self, mock_update, mock_send):
-        """Supplier with no pending order gets price-update flow."""
-        mock_update.return_value = {
-            "updated": [{"product_name": "עגבניה", "price": "4.00", "is_new": False}],
-            "removed": [],
-            "skipped": [],
+    @patch("apps.catalog.price_parser.resolve_price_message")
+    def test_no_pending_order_routes_to_price_update(self, mock_resolve, mock_send):
+        """A typed price list is shown for אישור; nothing is written before it."""
+        make_product("עגבניה")
+        mock_resolve.return_value = {
+            "items": [{"product_name": "עגבניה", "price": "4.00", "original": "עגבניה", "confidence": "exact"}],
+            "unavailable": [], "unmatched": [],
         }
 
         self._post_supplier("עגבניה 4.00")
 
-        mock_update.assert_called_once()
+        mock_resolve.assert_called_once()
         mock_send.assert_called_once()
+        self.assertIn("*אישור*", mock_send.call_args[0][1])
+        self.assertIn("עגבניה: 4₪", mock_send.call_args[0][1])
+        self.assertFalse(SupplierProduct.objects.filter(supplier=self.supplier).exists())
+
+        self._post_supplier("אישור")
+        self.assertEqual(SupplierProduct.objects.get(supplier=self.supplier).price_per_unit, Decimal("4.00"))
         self.assertIn("עודכנו", mock_send.call_args[0][1])
 
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
-    @patch("apps.catalog.price_parser.update_prices_from_message")
-    def test_price_update_sends_new_products_section(self, mock_update, mock_send):
-        """New products are highlighted in the response."""
-        mock_update.return_value = {
-            "updated": [{"product_name": "פרי חדש", "price": "7.50", "is_new": True}],
-            "removed": [],
-            "skipped": [],
-        }
+    @patch("apps.catalog.price_parser.resolve_price_message")
+    def test_price_update_asks_about_a_new_product(self, mock_resolve, mock_send):
+        """A name that is not in the catalog is asked about, not added."""
+        mock_resolve.return_value = {"items": [], "unavailable": [], "unmatched": [{"original": "פרי חדש", "price": "7.50"}]}
 
         self._post_supplier("פרי חדש 7.50")
 
-        msg = mock_send.call_args[0][1]
-        self.assertIn("🆕", msg)
+        self.assertIn("מוצר חדש", mock_send.call_args[0][1])
 
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
-    @patch("apps.catalog.price_parser.update_prices_from_message")
-    def test_unrecognized_price_message_sends_help(self, mock_update, mock_send):
-        """Empty update result → help message."""
-        mock_update.return_value = {"updated": [], "removed": [], "skipped": []}
+    @patch("apps.catalog.price_parser.resolve_price_message")
+    def test_unrecognized_price_message_sends_help(self, mock_resolve, mock_send):
+        """Nothing read → help message."""
+        mock_resolve.return_value = {"items": [], "unavailable": [], "unmatched": []}
 
         self._post_supplier("שלום מה שלומך")
 
@@ -2443,15 +2444,13 @@ class ShippingAndDeliveryChainTests(TestCase):
         self.assertIn("16:30", customer_calls[0][0][1])
 
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
-    @patch("apps.catalog.price_parser.update_prices_from_message")
+    @patch("apps.orders.whatsapp.supplier_flow.preview_document_prices")
     def test_supplier_shipping_keyword_without_approved_order_falls_back_to_price_update(
         self, mock_update, mock_send
     ):
         """A supplier with no APPROVED order at all must not crash or
         false-positive on a shipping keyword — it's ordinary free text to
         the price-update parser instead."""
-        mock_update.return_value = {"updated": [], "removed": [], "skipped": []}
-
         self._post_supplier("נשלח")
 
         mock_update.assert_called_once()

@@ -392,9 +392,11 @@ class SupplierDocumentTests(TestCase):
     @patch(SEND)
     def test_a_typed_price_list_replaces_the_preview(self, mock_send):
         self._read("עגבניה 5.5")
-        self._say("עגבניה 4")  # a new price list, typed: handled as usual (written at once)
-        self.assertEqual(self._price(self.tomato), Decimal("4"))
-        self._say("אישור")  # the old preview is gone
+        with patch("apps.catalog.price_parser._parse_with_ai", return_value={"items": [], "unavailable": [], "unmatched": []}):
+            self._say("עגבניה 4")  # a new price list, typed: it replaces the old preview (and also waits for אישור)
+        self.assertEqual(self._price(self.tomato), Decimal("5.00"))
+        self.assertIn("עגבניה: 4₪", sent_texts(mock_send)[-1])
+        self._say("אישור")
         self.assertEqual(self._price(self.tomato), Decimal("4"))
 
     @patch(SEND)

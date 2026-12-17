@@ -308,20 +308,16 @@ class ProcessVoiceTests(TestCase):
 
     @patch(SEND)
     def test_a_suppliers_spoken_prices_update_the_prices(self, mock_send):
-        with patch("apps.catalog.price_parser.update_prices_from_message") as update:
-            update.return_value = {
-                "updated": [{"product_name": "עגבניה", "price": "4.50", "unit": 'ק"ג'}], "removed": [], "skipped": [],
-            }
+        # spoken prices are shown for אישור like typed ones: nothing is written yet
+        with patch("apps.orders.whatsapp.supplier_flow.preview_document_prices") as preview:
             self._process(text="עגבניה ארבע וחצי", supplier_id=self.supplier.id,
                           phone=self.supplier.whatsapp_number)
-        update.assert_called_once_with(self.supplier, "עגבניה ארבע וחצי")
-        self.assertIn("מחירים עודכנו", sent_texts(mock_send)[-1])
-        self.assertNotIn("שמעתי", sent_texts(mock_send)[-1])
+        preview.assert_called_once_with(self.supplier.whatsapp_number, self.supplier, "עגבניה ארבע וחצי", source="message")
 
     @patch(SEND)
     def test_a_suppliers_unrecognized_prices_show_what_was_heard(self, mock_send):
-        with patch("apps.catalog.price_parser.update_prices_from_message") as update:
-            update.return_value = {"updated": [], "removed": [], "skipped": []}
+        with patch("apps.catalog.price_parser.resolve_price_message",
+                   return_value={"items": [], "unavailable": [], "unmatched": []}):
             self._process(text="בלה בלה", supplier_id=self.supplier.id, phone=self.supplier.whatsapp_number)
         self.assertIn('שמעתי: "בלה בלה"', sent_texts(mock_send)[-1])
 
