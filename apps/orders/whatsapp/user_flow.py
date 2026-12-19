@@ -810,6 +810,12 @@ def _handle_order_modification(phone: str, body: str, user, batch) -> HttpRespon
                 fixed = resolve_alias(item["product_name"], product_names)
             if fixed:
                 product = Product.objects.filter(name=fixed).first()
+        if product and product.name == item["product_name"]:
+            # A generic item named like its own family ("חסה" beside "חסה קיסר", "חסה רומית"...) is asked about too.
+            family = find_ambiguous_group(product.name, product_names)
+            if family and _variant_written_in(product.name, product_names, body) is None:
+                ambiguous.append({"query": product.name, "quantity": item["quantity"], "candidates": family})
+                continue
         if product:
             clear.append({
                 "product_name": product.name, "quantity": item["quantity"], "intent": item.get("intent") or intent,

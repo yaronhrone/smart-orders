@@ -213,6 +213,8 @@ def _ask_instead_of_guess(ai_items: list, product_names: list, message: str):
             root = root_of.get(name)
             if root and not _was_named(name, root, haystack):
                 query, candidates = root, families[root]  # a variant nobody named: the AI guessed
+            elif name in families:
+                candidates = families[name]  # the generic item named like its own family: ask which
         else:
             candidates = find_ambiguous_group(name, product_names)  # the bare root, asked about as written
         if candidates:
