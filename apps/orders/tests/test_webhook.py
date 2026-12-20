@@ -4068,6 +4068,40 @@ class ClarificationKeepsEveryItemTests(TestCase):
 
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
     @patch("apps.orders.order_parser._get_client")
+    def test_a_quantity_in_the_wrong_unit_is_noted_in_the_offer(self, mock_client, mock_send):
+        Product.objects.filter(name="חסה קיסר").update(unit="unit")
+        self._post("5 קילו חסה קיסר\n40 קילו מלפפון")
+        _flush_draft(self.PHONE)
+        offer = mock_send.call_args[0][1]
+        self.assertIn("חסה קיסר x5", offer)
+        self.assertIn("חסה קיסר נמכר ביחידות, לא בק\"ג", offer)
+        self.assertNotIn("מלפפון נמכר", offer)  # kilos are right for cucumbers
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
+    def test_a_unit_note_also_follows_a_family_question(self, mock_client, mock_send):
+        Product.objects.filter(name__startswith="חסה").update(unit="unit")
+        self._post("5 קילו חסה")
+        _flush_draft(self.PHONE)
+        self._post("קיסר")
+        offer = mock_send.call_args[0][1]
+        self.assertIn("חסה קיסר x5", offer)
+        self.assertIn("חסה נמכר ביחידות, לא בק\"ג", offer)
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
+    def test_the_same_product_on_two_lines_is_one_line(self, mock_client, mock_send):
+        self._post("10 קילו מלפפון\n5 קילו בצל לבן\n30 יחידות חסה")
+        _flush_draft(self.PHONE)
+        self._post("קיסר")
+        self._post("שינוי")
+        self._post("20 קילו מלפפון")  # replaces, it does not add
+        offer = mock_send.call_args[0][1]
+        self.assertEqual(offer.count("מלפפון x"), 1)
+        self.assertIn("מלפפון x20", offer)
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
     def test_a_misspelled_name_is_confirmed_before_it_is_ordered(self, mock_client, mock_send):
         self._ai_reads(mock_client, [{"product_name": "מלפפון", "quantity": "40", "written": "מלפפן"}])
         self._post("40 קילו מלפפן\n30 קילו בצל לבן")

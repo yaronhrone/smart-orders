@@ -42,7 +42,10 @@ def _to_decimal_items(raw_items: list) -> list:
                 continue
         except InvalidOperation:
             continue
-        result.append({"product_name": name, "quantity": qty})
+        item = {"product_name": name, "quantity": qty}
+        if entry.get("unit"):
+            item["unit"] = str(entry["unit"]).strip()
+        result.append(item)
     return result
 
 
@@ -246,12 +249,13 @@ def _ask_instead_of_guess(ai_items: list, product_names: list, message: str):
                 kept.append({"product_name": named[0], "quantity": quantity})
                 continue
         if candidates:
-            ambiguous.append({"query": query, "quantity": quantity, "candidates": candidates})
+            ambiguous.append({"query": query, "quantity": quantity, "candidates": candidates,
+                              "unit": str(entry.get("unit", "") or "").strip()})
         elif name in known and written and not _is_the_same_name(written, name, known):
             # the AI read a misspelling (or something else) as this product: the customer is asked, not assumed
             ambiguous.append({"query": written, "quantity": quantity, "candidates": [name], "confirm": True})
         else:
-            kept.append({"product_name": name, "quantity": quantity})
+            kept.append({"product_name": name, "quantity": quantity, "unit": str(entry.get("unit", "") or "").strip()})
     return kept, ambiguous
 
 
@@ -304,8 +308,9 @@ def parse_customer_order(message: str, product_names: list) -> list:
             "with product_name exactly as the customer wrote it, so the customer is told it was not recognized.\n"
             f"{families_note}"
             "Return ONLY a JSON object with key 'items'. "
-            'Each element: {"product_name": "...", "quantity": "5.0", "written": "..."}, where "written" is the '
-            "product name exactly as the customer wrote it, spelling mistakes included.\n"
+            'Each element: {"product_name": "...", "quantity": "5.0", "written": "...", "unit": "..."}, where "written" is the '
+            "product name exactly as the customer wrote it, spelling mistakes included, and \"unit\" is the unit word "
+            "the customer wrote next to the quantity (ק\"ג, קילו, יחידות, אגודות...) or an empty string.\n"
             f"Message: {remaining_message}"
         )
 

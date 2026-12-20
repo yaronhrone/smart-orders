@@ -114,6 +114,27 @@ def _extract_name_and_number(segment: str):
     return None
 
 
+_UNIT_IN_SEGMENT_RE = re.compile(rf"(?<![\u0590-\u05FF])({_QTY_UNIT_WORDS})(?![\u0590-\u05FF])")
+
+
+def _written_unit(segment: str) -> str:
+    """The unit word written next to the quantity ("קילו", "יחידות"), or ""."""
+    found = _UNIT_IN_SEGMENT_RE.search(segment)
+    return found.group(1) if found else ""
+
+
+def written_units(message: str, known_product_names) -> dict:
+    """product name -> the unit word the customer wrote for it, for the lines the dictionary understands."""
+    known, units = set(known_product_names), {}
+    for segment in _split_segments(message):
+        extracted = _extract_name_and_number(segment)
+        unit = _written_unit(segment)
+        if not extracted or not unit:
+            continue
+        units[resolve_alias(extracted[0], known) or extracted[0]] = unit  # an unresolved name (a family root) by its own text
+    return units
+
+
 def _split_segments(message: str) -> list[str]:
     # "20 קילו בצל סגול ו-5 יחידות חסה" is two items: "ו", "ו-" or "וגם" before a number starts a new one.
     return [s.strip() for s in re.split(r"[,\n]|\s+ו-?\s*(?=\d)|\s+וגם\s+(?=\d)", message) if s.strip()]

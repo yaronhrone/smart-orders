@@ -59,7 +59,8 @@ def save_pending_order(phone: str, cheapest: dict,
                        products: list = None,
                        user_id: int = None,
                        region: str = None,
-                       minimum_issues: dict = None):
+                       minimum_issues: dict = None,
+                       unrecognized: list = None):
     """
     Cache the suggested order options for a user.
     `products` (list of {product_id, quantity}), `user_id`, and `region`
@@ -75,6 +76,8 @@ def save_pending_order(phone: str, cheapest: dict,
         payload["region"] = region
     if minimum_issues is not None:
         payload["minimum_issues"] = minimum_issues
+    if unrecognized:
+        payload["unrecognized"] = unrecognized
     cache.set(key, json.dumps(payload, cls=DecimalEncoder), timeout=SESSION_TTL)
 
 

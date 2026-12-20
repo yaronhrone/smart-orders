@@ -630,12 +630,21 @@ def _suggest_and_respond(
     all_products_map = {p.name: p for p in Product.objects.all()}
     products = []
     unrecognized = []
+    unrecognized_items = []
+    by_name = {}
     for item in parsed_items:
+        quantity = Decimal(str(item["quantity"]))
+        if quantity == quantity.to_integral_value():
+            quantity = quantity.quantize(Decimal(1))  # "15.0" -> 15
         product = all_products_map.get(item["product_name"])
-        if product:
-            products.append({"product": product, "quantity": item["quantity"]})
+        if product and product.name in by_name:
+            by_name[product.name]["quantity"] += quantity  # the same product on two lines is one line
+        elif product:
+            by_name[product.name] = {"product": product, "quantity": quantity}
+            products.append(by_name[product.name])
         else:
             unrecognized.append(item["product_name"])
+            unrecognized_items.append({"product_name": item["product_name"], "quantity": str(quantity)})
 
     if not products:
         validators.send_whatsapp_message(
@@ -679,6 +688,7 @@ def _suggest_and_respond(
         user_id=user.id,
         region=profile.region,
         minimum_issues=minimum_issues,
+        unrecognized=unrecognized_items,
     )
 
     if recommended:
@@ -722,8 +732,13 @@ def _suggest_and_respond(
                 "אם לא תעדכן, ההזמנה תבוטל אוטומטית."
             )
 
+    unit_notes = cache.get(f"whatsapp_unit_notes:{phone}")
+    if unit_notes:
+        cache.delete(f"whatsapp_unit_notes:{phone}")
+        msg += "\n\n" + "\n".join(unit_notes)
     if unrecognized:
-        msg += f"\n\n⚠️ לא זוהה: {', '.join(unrecognized)}" + heard_suffix(phone)
+        msg += (f"\n\n⚠️ לא זוהה: {', '.join(unrecognized)}"
+                "\n(לא נמצא בקטלוג. אם התכוונת למוצר אחר, ענה *שינוי* וכתוב אותו שוב.)") + heard_suffix(phone)
     if unavailable_products:
         msg += f"\n\n⚠️ אין ספק שיכול לספק: {', '.join(unavailable_products)} (לא נכלל בהזמנה)"
 
@@ -769,7 +784,9 @@ def _handle_new_order(phone: str, body: str) -> HttpResponse:
 
     try:
         parsed_items = parse_customer_order(body, product_names)
+        _remember_unit_notes(phone, parsed_items, body, product_names)
     except AmbiguousProductError as exc:
+        _remember_unit_notes(phone, exc.resolved, body, product_names, exc.ambiguous)
         # Used to answer this immediately, outside the draft/debounce
         # mechanism entirely — but that meant a message sent moments before
         # or after, in the same debounce window, landed in a SEPARATE draft
@@ -1244,6 +1261,43 @@ ORDER_CHANGE_HELP = (
 )
 
 
+_UNIT_WORD_KIND = (
+    (re.compile(r"ק\"ג|קג|קילו|גרם"), "kg"), (re.compile(r"יחיד"), "unit"),
+    (re.compile(r"חבילה|חבילות"), "pack"), (re.compile(r"אגוד"), "bundle"), (re.compile(r"ארגז"), "box"),
+)
+_UNIT_NAMES = {"kg": 'ק"ג', "unit": "יחידות", "pack": "חבילות", "bundle": "אגודות", "box": "ארגזים", "gram": "גרם"}
+
+
+def _unit_notes(items: list) -> list:
+    """The customer wrote the quantity in a unit the product is not sold in ("5 קילו חסה"): say what was ordered."""
+    from apps.catalog.models import Product
+
+    notes = []
+    products = {p.name: p for p in Product.objects.filter(name__in=[i["product_name"] for i in items])}
+    for item in items:
+        written, product = item.get("unit", ""), products.get(item["product_name"])
+        kind = next((k for pattern, k in _UNIT_WORD_KIND if pattern.search(written)), None) if written else None
+        if product and kind and kind != product.unit and not (kind == "kg" and product.unit == "gram"):
+            qty = item["quantity"].normalize() if hasattr(item["quantity"], "normalize") else item["quantity"]
+            notes.append(f"ℹ️ {item.get('label') or product.name} נמכר ב{_UNIT_NAMES.get(product.unit, product.unit)}, לא ב{_UNIT_NAMES[kind]}. "
+                         f"רשמתי {qty:f} {_UNIT_NAMES.get(product.unit, product.unit)}. אם התכוונת לכמות אחרת, ענה *שינוי*.")
+    return notes
+
+
+def _remember_unit_notes(phone: str, items: list, body: str = "", product_names=(), ambiguous=()) -> None:
+    from apps.catalog.product_matcher import written_units
+
+    units = written_units(body, product_names) if body else {}
+    items = [{**item, "unit": item.get("unit") or units.get(item["product_name"], "")} for item in items]
+    # a family still to be chosen ("חסה"): the unit is checked against its first variant, all are sold the same way
+    items += [{"product_name": a["candidates"][0], "quantity": Decimal(str(a["quantity"])), "unit": a.get("unit") or units.get(a["query"], ""),
+               "label": a["query"]} for a in ambiguous if not a.get("confirm")]
+    notes = _unit_notes(items)
+    if notes:
+        key = f"whatsapp_unit_notes:{phone}"
+        cache.set(key, list(dict.fromkeys((cache.get(key) or []) + notes)), timeout=1800)
+
+
 def _handle_order_correction(phone: str, body: str, data: dict) -> HttpResponse:
     """
     The customer pressed שינוי and wrote the lines to change: they replace the same product in the waiting
@@ -1259,6 +1313,7 @@ def _handle_order_correction(phone: str, body: str, data: dict) -> HttpResponse:
     names = {p.id: p.name for p in Product.objects.filter(id__in=[i["product_id"] for i in data.get("products", [])])}
     base = [{"product_name": names[i["product_id"]], "quantity": Decimal(str(i["quantity"]))}
             for i in data.get("products", []) if i["product_id"] in names]
+    base += [{"product_name": u["product_name"], "quantity": Decimal(str(u["quantity"]))} for u in data.get("unrecognized", [])]
 
     def merged(changes):
         by_name = {item["product_name"]: item for item in base}
