@@ -70,7 +70,8 @@ def build_questions(resolved: dict, product_names, message: str = "") -> tuple:
         if name not in known:
             unmatched.append({"original": original, "price": item.get("price", "")})
             continue
-        root = root_of.get(name)
+        # a variant ("פלפל אדום") or a generic item named like its own family ("חסה" beside "חסה קיסר"...)
+        root = root_of.get(name) or (name if name in families else None)
         if root and _is_bare_root(original, root):
             questions.append({"kind": "family", "item": len(items), "root": root, "candidates": families[root],
                               "original": original, "price": item.get("price", "")})

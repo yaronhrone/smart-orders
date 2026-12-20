@@ -27,6 +27,11 @@ from twilio.rest import Client
 from twilio.rest.content.v1.content import ContentList
 
 TEMPLATES = {
+    # A supplier's price list read from a file or a message, before it is saved
+    "WHATSAPP_CONTENT_SID_PRICES": (
+        "smart_orders_supplier_prices",
+        [("אישור", "prices_confirm"), ("שינוי", "prices_change")],
+    ),
     "WHATSAPP_CONTENT_SID_ACTIONS": (
         "smart_orders_supplier_actions",
         [("אישור", "confirm"), ("חסר", "missing"), ("ביטול", "cancel")],

@@ -60,6 +60,7 @@ from .voice import accept_voice_message, forget_transcript, voice_media
 logger = logging.getLogger(__name__)
 
 SUPPLIER_BUTTON_IDS = {"אישור": "confirm", "חסר": "missing", "ביטול": "cancel", "יצא למשלוח": "shipped"}
+PRICE_BUTTON_WORDS = {"prices_confirm": "אישור", "prices_change": "שינוי"}
 CUSTOMER_BUTTON_WORDS = {"yes": "כן", "no": "לא", "confirm": "אישור", "cancel": "ביטול", "send": "שלח", "received": "קיבלתי", "cancel_order": "בטל את ההזמנה"}
 
 
@@ -114,6 +115,8 @@ def whatsapp_webhook(request):
                 )
                 # The payload is the button's id; if Twilio doesn't send it, the button's title is as good.
                 payload = payload or SUPPLIER_BUTTON_IDS.get(button_text or body, "")
+            if payload in PRICE_BUTTON_WORDS:  # the price list preview: the same as typing the word
+                return _handle_supplier_flow(phone, supplier, PRICE_BUTTON_WORDS[payload])
             if payload:
                 return _handle_supplier_button(phone, supplier, payload, body)
             return _handle_supplier_flow(phone, supplier, body)

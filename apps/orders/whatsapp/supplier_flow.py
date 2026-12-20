@@ -671,6 +671,12 @@ def _reply_price_result(phone: str, result: dict) -> HttpResponse:
 
 DOC_CHANGE_WARN = Decimal("0.30")  # a price that moves more than this is flagged ⚠️ in the preview
 _DOC_CONFIRM = {"אישור", "אשר", "מאשר", "אני מאשר", "כן", "אוקי", "אוקיי", "ok", "okay", "👍"}
+CHANGE_HELP = (
+    "כתוב רק את השורות שרוצים לשנות, למשל: *חסה קיסר 3.5*. כל שאר המחירים ברשימה נשארים כמו שהם, "
+    "ואשלח לך את הרשימה המעודכנת לאישור. ענה *אישור* כשהכול נכון, או *לא* כדי לא לעדכן כלום."
+)
+PRICES_PROMPT = "ענה *אישור* לעדכון המחירים, *שינוי* כדי לתקן ולשלוח מחדש, או *לא* כדי לא לעדכן כלום."
+_DOC_CHANGE = {"שינוי", "שנה", "תיקון", "לתקן"}
 _DOC_DECLINE = {"לא", "לא תודה", "no", "ביטול", "בטל"}
 
 
@@ -756,11 +762,59 @@ def _send_document_preview(phone: str, supplier, state: dict) -> None:
         lines.append(f"  ❓ לא הבנתי: {entry.get('original', '')} (בלי מחיר ברור, לא יעודכן)")
     for entry in new_products:
         lines.append(f"  🆕 {entry['name']}: {fmt_qty(Decimal(str(entry['price'])))}₪ — מוצר חדש, יתעדכן אחרי אישור המנהל")
-    lines.append("\nענה *אישור* לעדכון המחירים, או *לא* כדי לא לעדכן כלום. ⚠️ מסמן שינוי חריג: כדאי לבדוק שהמספר נקרא נכון.")
+    lines.append("\n⚠️ מסמן שינוי חריג: כדאי לבדוק שהמספר נקרא נכון.")
+    lines.append(PRICES_PROMPT)
     state["questions"] = []
     from .cache import save_document_prices
     save_document_prices(phone, state)
-    validators.send_whatsapp_message(phone, "\n".join(lines))
+    validators.send_with_buttons(phone, "\n".join(lines), "prices", strip=("\n" + PRICES_PROMPT,))
+
+
+def _merge_into_document_prices(phone: str, supplier, state: dict, body: str):
+    """Lines the supplier wrote to correct a waiting list: read like any price message, then merged into it."""
+    from apps.catalog.models import Product
+    from apps.catalog.price_parser import resolve_price_message
+    from .doc_questions import build_questions
+
+    try:
+        resolved = resolve_price_message(body)
+    except ValueError as exc:
+        validators.send_whatsapp_message(phone, f"שגיאה בעיבוד המחירים: {exc}")
+        return HttpResponse(status=200)
+    if not resolved["items"] and not resolved["unavailable"] and not resolved["unmatched"]:
+        validators.send_whatsapp_message(phone, "לא הבנתי איזה מחיר לשנות. " + CHANGE_HELP)
+        return HttpResponse(status=200)
+    new, new_questions = build_questions(resolved, Product.objects.values_list("name", flat=True), body)
+
+    current = state["resolved"]
+    items = current["items"]
+    index_of = {}  # the new list's item number -> its place in the waiting list
+    for number, item in enumerate(new["items"]):
+        place = next((i for i, old in enumerate(items) if old.get("product_name") == item.get("product_name")), None)
+        item = {k: v for k, v in item.items() if k != "skip"}
+        if place is None:
+            items.append(item)
+            place = len(items) - 1
+        else:
+            items[place] = item
+        index_of[number] = place
+    for question in new_questions:
+        if "item" in question:
+            question["item"] = index_of[question["item"]]
+    # a product the supplier now prices is no longer "unavailable"; one now unavailable has no price
+    now_unavailable = {u["product_name"] for u in new["unavailable"]}
+    for item in items:
+        if item.get("product_name") in now_unavailable:
+            item["skip"] = True
+    priced = {i.get("product_name") for i in items}
+    current["unavailable"] = [u for u in current["unavailable"] if u["product_name"] not in priced] + [
+        u for u in new["unavailable"] if u["product_name"] not in {x["product_name"] for x in current["unavailable"]}
+    ]
+    current["unmatched"] = list(current.get("unmatched", [])) + list(new.get("unmatched", []))
+    state["message"] = f"{state.get('message', '')}\n{body}"
+    state["questions"] = list(state.get("questions", [])) + new_questions
+    _continue_document_prices(phone, supplier, state)
+    return HttpResponse(status=200)
 
 
 def _handle_document_prices_reply(phone: str, supplier, body: str):
@@ -779,8 +833,12 @@ def _handle_document_prices_reply(phone: str, supplier, body: str):
         validators.send_whatsapp_message(phone, "המחירים שקראתי מהקובץ לא עודכנו כי הגיעה הזמנה לאישור. אפשר לשלוח את הקובץ שוב אחר כך.")
         return None
     reply = body.strip().strip("!.").strip().casefold()
-    if len(reply.split()) > 3 or re.search(r"\d", reply):
-        clear_document_prices(phone)  # a new message of its own (maybe a price list): what waited is dropped
+    if re.search(r"\d", reply):
+        # A line with a price ("חסה קיסר 3.5") while a list waits: a correction. It is merged into the waiting
+        # list (same product replaced, a new one added); everything else stays as it was.
+        return _merge_into_document_prices(phone, supplier, state, body)
+    if len(reply.split()) > 3:
+        clear_document_prices(phone)  # a new message of its own: what waited is dropped
         return None
 
     if state.get("questions"):
@@ -797,8 +855,12 @@ def _handle_document_prices_reply(phone: str, supplier, body: str):
         clear_document_prices(phone)
         validators.send_whatsapp_message(phone, "בסדר, לא עודכן כלום.")
         return HttpResponse(status=200)
+    if reply in _DOC_CHANGE:
+        # The list stays; the supplier writes only the lines to change and the rest is kept.
+        validators.send_whatsapp_message(phone, CHANGE_HELP)
+        return HttpResponse(status=200)
     if reply not in _DOC_CONFIRM:
-        validators.send_whatsapp_message(phone, "ענה *אישור* לעדכון המחירים מהקובץ, או *לא* כדי לבטל.")
+        validators.send_whatsapp_message(phone, "ענה *אישור* לעדכון המחירים, *שינוי* כדי לתקן, או *לא* כדי לבטל.")
         return HttpResponse(status=200)
     clear_document_prices(phone)
     if not hours.suppliers_open():

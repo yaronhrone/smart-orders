@@ -488,6 +488,58 @@ class SupplierDocumentQuestionTests(TestCase):
         self.assertFalse(self._has_price(self.red))
 
     @patch(SEND)
+    def test_a_generic_item_named_like_its_family_asks_which_kind(self, mock_send):
+        caesar = make_product("חסה קיסר")
+        make_product("חסה רומית")
+        self._read([{"product_name": "חסה", "price": "4", "original": "חסה", "confidence": "exact"}])
+        self.assertIn("איזה חסה", sent_texts(mock_send)[-1])
+        self.assertFalse(self._has_price(self.lettuce))
+        self._say("קיסר")
+        self._say("אישור")
+        self.assertTrue(self._has_price(caesar))
+        self.assertFalse(self._has_price(self.lettuce))
+
+    @patch(SEND)
+    def test_שינוי_keeps_the_list_and_a_correction_line_is_merged_into_it(self, mock_send):
+        caesar = make_product("חסה קיסר")
+        make_product("חסה רומית")
+        self._read([
+            {"product_name": "פלפל אדום", "price": "9", "original": "פלפל אדום", "confidence": "exact"},
+            {"product_name": "חסה קיסר", "price": "4", "original": "חסה קיסר", "confidence": "exact"},
+        ])
+        self._say("שינוי")
+        self.assertIn("כתוב רק את השורות שרוצים לשנות", sent_texts(mock_send)[-1])
+        correction = {"items": [{"product_name": "חסה קיסר", "price": "3.5", "original": "חסה קיסר", "confidence": "exact"}],
+                      "unavailable": [], "unmatched": []}
+        with patch("apps.catalog.price_parser.resolve_price_message", return_value=correction):
+            self._say("חסה קיסר 3.5")
+        preview = sent_texts(mock_send)[-1]
+        self.assertIn("פלפל אדום: 9₪", preview)   # kept
+        self.assertIn("חסה קיסר: 3.5₪", preview)  # changed
+        self.assertFalse(self._has_price(self.red))  # nothing saved yet
+        self._say("אישור")
+        self.assertTrue(self._has_price(self.red))
+        self.assertEqual(SupplierProduct.objects.get(supplier=self.supplier, product=caesar).price_per_unit, Decimal("3.5"))
+
+    @patch(SEND)
+    def test_a_correction_with_a_new_product_is_added_and_the_rest_stays(self, mock_send):
+        self._read([{"product_name": "פלפל אדום", "price": "9", "original": "פלפל אדום", "confidence": "exact"}])
+        correction = {"items": [{"product_name": "בצל סגול", "price": "3.8", "original": "בצל סגול", "confidence": "exact"}],
+                      "unavailable": [], "unmatched": []}
+        with patch("apps.catalog.price_parser.resolve_price_message", return_value=correction):
+            self._say("בצל סגול 3.8")
+        self._say("אישור")
+        self.assertTrue(self._has_price(self.red))
+        self.assertTrue(self._has_price(self.purple))
+
+    @patch(SEND)
+    def test_the_price_buttons_act_like_typing_the_word(self, mock_send):
+        self._read([{"product_name": "פלפל אדום", "price": "9", "original": "פלפל אדום", "confidence": "exact"}])
+        self.client.post("/whatsapp/webhook/", {
+            "From": f"whatsapp:{self.phone}", "Body": "אישור", "ButtonText": "אישור", "ButtonPayload": "prices_confirm"})
+        self.assertTrue(self._has_price(self.red))
+
+    @patch(SEND)
     def test_an_onion_without_a_colour_is_asked_even_when_the_dictionary_knew_it(self, mock_send):
         self._read([{"product_name": "בצל יבש", "price": "3", "original": "בצל", "confidence": "exact"}])
         self.assertIn("איזה בצל", sent_texts(mock_send)[-1])
