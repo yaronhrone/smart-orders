@@ -38,7 +38,7 @@ CONFIRM_PROMPT = "\nאנא ענה *אישור* לאישור."
 REDUCTION_PROMPT = "\nאנא ענה *אישור* לאישור ההפחתה, או *לא* להשאיר את ההזמנה כמו שהיא."
 # Typed instructions that buttons replace (see validators.send_with_buttons).
 MERGE_PROMPT = "ענה *כן* להוספה או *לא* כדי לא להוסיף כלום. "
-ORDER_PROMPT = "ענה *אישור* לאישור. "
+ORDER_PROMPT = "ענה *אישור* לאישור, או *שינוי* כדי לתקן כמויות או להוסיף מוצר. "
 
 # A bare "yes" with no offer waiting means the offer expired (SESSION_TTL) or
 # never existed. Better to say so than to parse "אישור" as a new order.
@@ -307,11 +307,19 @@ def _handle_ambiguous_products(
     when this is a change to an existing order rather than a fresh one —
     see save_pending_clarification.
     """
-    lines = ["איזה בדיוק? יש לנו כמה סוגים:"]
-    for item in ambiguous:
-        options = ", ".join(c[len(item["query"]):].strip() for c in item["candidates"])
-        lines.append(f"  • {item['query']} — {options}")
-    lines.append("\nענה עם הסוג (למשל: אדום).")
+    confirms = [item for item in ambiguous if item.get("confirm")]
+    if confirms:
+        # Names the system read loosely are checked first, one answer for all of them.
+        lines = ["לא הייתי בטוח במה כתבת:"]
+        for item in confirms:
+            lines.append(f"  • כתבת \"{item['query']}\" — התכוונת ל*{item['candidates'][0]}*?")
+        lines.append("\nענה *כן* אם הכול נכון, או *לא* ואז אשמיט אותם (אפשר לשלוח אותם שוב בשם הנכון).")
+    else:
+        lines = ["איזה בדיוק? יש לנו כמה סוגים:"]
+        for item in ambiguous:
+            options = ", ".join(c[len(item["query"]):].strip() for c in item["candidates"])
+            lines.append(f"  • {item['query']} — {options}")
+        lines.append("\nענה עם הסוג (למשל: אדום).")
     save_pending_clarification(phone, resolved, ambiguous, extra=extra)
     validators.send_whatsapp_message(phone, "\n".join(lines) + heard_suffix(phone))
     return HttpResponse(status=200)
@@ -321,6 +329,26 @@ def _handle_clarification_reply(phone: str, body: str, raw_state: str) -> HttpRe
     from apps.catalog.product_matcher import resolve_clarification
 
     state = json.loads(raw_state)
+    confirms = [item for item in state["ambiguous"] if item.get("confirm")]
+    if confirms:
+        answer = _normalized_reply(body)
+        if answer not in _CONFIRM_ORDER_WORDS and answer not in _DECLINE_WORDS:
+            clear_pending_clarification(phone)
+            return _handle_ambiguous_products(phone, state["ambiguous"], state["resolved_items"], extra={
+                k: state[k] for k in ("context", "batch_id", "intent", "region") if k in state})
+        rest = [item for item in state["ambiguous"] if not item.get("confirm")]
+        if answer in _CONFIRM_ORDER_WORDS:
+            confirmed = [{"product_name": item["candidates"][0], "quantity": item["quantity"]} for item in confirms]
+            state = {**state, "ambiguous": rest, "resolved_items": state["resolved_items"] + confirmed}
+        else:
+            validators.send_whatsapp_message(phone, "בסדר, השמטתי: " + ", ".join(item["query"] for item in confirms))
+            state = {**state, "ambiguous": rest}
+        raw_state = json.dumps(state)
+        if rest:
+            # the family questions come next, with what is already clear riding along
+            clear_pending_clarification(phone)
+            return _handle_ambiguous_products(phone, rest, state["resolved_items"], extra={
+                k: state[k] for k in ("context", "batch_id", "intent", "region") if k in state})
     newly_resolved, still_ambiguous = resolve_clarification(body, state["ambiguous"])
     # DecimalEncoder made quantities JSON-safe (str) going into the cache;
     # nothing decodes them back on the way out, so every quantity here is
@@ -707,7 +735,10 @@ def _suggest_and_respond(
         forget_read_text(phone)
 
     if recommended:
-        validators.send_with_buttons(phone, msg, "confirm", strip=(ORDER_PROMPT,))
+        from django.conf import settings
+        # the offer template has a שינוי button; until it is created the old אישור / ביטול one is used
+        kind = "offer" if getattr(settings, "WHATSAPP_CONTENT_SID_OFFER", "") else "confirm"
+        validators.send_with_buttons(phone, msg, kind, strip=(ORDER_PROMPT,))
     elif not is_grace_retry and "נשמרת" in msg:
         # held under a supplier's minimum: the customer may add products, or cancel it here
         validators.send_with_buttons(phone, msg, "cancelorder")
@@ -810,12 +841,6 @@ def _handle_order_modification(phone: str, body: str, user, batch) -> HttpRespon
                 fixed = resolve_alias(item["product_name"], product_names)
             if fixed:
                 product = Product.objects.filter(name=fixed).first()
-        if product and product.name == item["product_name"]:
-            # A generic item named like its own family ("חסה" beside "חסה קיסר", "חסה רומית"...) is asked about too.
-            family = find_ambiguous_group(product.name, product_names)
-            if family and _variant_written_in(product.name, product_names, body) is None:
-                ambiguous.append({"query": product.name, "quantity": item["quantity"], "candidates": family})
-                continue
         if product:
             clear.append({
                 "product_name": product.name, "quantity": item["quantity"], "intent": item.get("intent") or intent,
@@ -1212,6 +1237,49 @@ def _handle_decline_reason(phone: str, body: str):
     return HttpResponse(status=200)
 
 
+_CHANGE_WORDS = {"שינוי", "שנה", "תיקון", "לתקן"}
+ORDER_CHANGE_HELP = (
+    "כתוב רק מה לשנות, למשל: *50 קילו מלפפון* (מחליף את הכמות) או *10 קילו חציל* (מוסיף מוצר). "
+    "כל שאר ההזמנה נשארת כמו שהיא, ואשלח לך הצעה מעודכנת לאישור. *ביטול* מבטל את ההזמנה."
+)
+
+
+def _handle_order_correction(phone: str, body: str, data: dict) -> HttpResponse:
+    """
+    The customer pressed שינוי and wrote the lines to change: they replace the same product in the waiting
+    offer (or are added), everything else stays, and a new offer is made. Nothing is sent to a supplier.
+    """
+    from apps.catalog.models import Product
+    from apps.orders.order_parser import AmbiguousProductError, parse_customer_order
+
+    profile = _resolve_profile(phone)
+    if not profile:
+        validators.send_whatsapp_message(phone, "מספר הטלפון שלך לא רשום במערכת. פנה למנהל.")
+        return HttpResponse(status=200)
+    names = {p.id: p.name for p in Product.objects.filter(id__in=[i["product_id"] for i in data.get("products", [])])}
+    base = [{"product_name": names[i["product_id"]], "quantity": Decimal(str(i["quantity"]))}
+            for i in data.get("products", []) if i["product_id"] in names]
+
+    def merged(changes):
+        by_name = {item["product_name"]: item for item in base}
+        for change in changes:
+            by_name[change["product_name"]] = {"product_name": change["product_name"], "quantity": change["quantity"]}
+        return list(by_name.values())
+
+    try:
+        changes = parse_customer_order(body, list(Product.objects.values_list("name", flat=True)))
+    except AmbiguousProductError as exc:
+        cache.delete(f"whatsapp_order:{phone}")
+        cache.delete(f"whatsapp_order_edit:{phone}")
+        return _handle_ambiguous_products(phone, exc.ambiguous, merged(exc.resolved))
+    except ValueError:
+        validators.send_whatsapp_message(phone, "לא הבנתי מה לשנות. " + ORDER_CHANGE_HELP)
+        return HttpResponse(status=200)
+    cache.delete(f"whatsapp_order:{phone}")
+    cache.delete(f"whatsapp_order_edit:{phone}")
+    return _suggest_and_respond(phone, profile.user, profile, merged(changes))
+
+
 def _handle_user_flow(phone: str, body: str) -> HttpResponse:
     delivery_response = _handle_delivery_flow(phone, body)
     if delivery_response is not None:
@@ -1270,6 +1338,13 @@ def _handle_user_flow(phone: str, body: str) -> HttpResponse:
 
     data = json.loads(raw)
     cheapest = data["cheapest"]
+
+    if _normalized_reply(body) in _CHANGE_WORDS:
+        cache.set(f"whatsapp_order_edit:{phone}", 1, timeout=SESSION_TTL)
+        validators.send_whatsapp_message(phone, ORDER_CHANGE_HELP)
+        return HttpResponse(status=200)
+    if cache.get(f"whatsapp_order_edit:{phone}") and _normalized_reply(body) not in (_CONFIRM_ORDER_WORDS | _DECLINE_WORDS):
+        return _handle_order_correction(phone, body, data)
 
     if _normalized_reply(body) in _DECLINE_WORDS:
         cache.delete(key)

@@ -293,12 +293,7 @@ def match_order_items(message: str, known_product_names) -> tuple[list[dict], li
             return False
         name_candidate, number = extracted
         canonical = resolve_alias(name_candidate, known)
-        # A generic product that shares its name with a family ("חסה" next to "חסה קיסר",
-        # "חסה רומית"...) is still a family: a customer who wrote the bare root is asked
-        # which one, not matched to the generic item that no supplier may even sell.
-        # An alias that points at one variant ("תפוחי אדמה") is a choice made on purpose and stays.
-        generic_of_family = bool(canonical) and _normalize(canonical) == _normalize(name_candidate)
-        if canonical and not (generic_of_family and find_ambiguous_group(name_candidate, known)):
+        if canonical:
             resolved.append({"product_name": canonical, "quantity": number})
             return True
         group = find_ambiguous_group(name_candidate, known)

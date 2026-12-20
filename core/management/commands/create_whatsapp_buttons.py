@@ -58,6 +58,10 @@ TEMPLATES = {
         "smart_orders_customer_confirm",
         [("אישור", "confirm"), ("ביטול", "cancel")],
     ),
+    "WHATSAPP_CONTENT_SID_OFFER": (
+        "smart_orders_customer_offer",
+        [("אישור", "confirm"), ("שינוי", "order_change"), ("ביטול", "cancel")],
+    ),
     "WHATSAPP_CONTENT_SID_SEND": (
         "smart_orders_customer_send",
         [("שלח", "send"), ("ביטול", "cancel")],

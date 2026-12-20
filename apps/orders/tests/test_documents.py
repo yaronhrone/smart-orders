@@ -488,18 +488,6 @@ class SupplierDocumentQuestionTests(TestCase):
         self.assertFalse(self._has_price(self.red))
 
     @patch(SEND)
-    def test_a_generic_item_named_like_its_family_asks_which_kind(self, mock_send):
-        caesar = make_product("חסה קיסר")
-        make_product("חסה רומית")
-        self._read([{"product_name": "חסה", "price": "4", "original": "חסה", "confidence": "exact"}])
-        self.assertIn("איזה חסה", sent_texts(mock_send)[-1])
-        self.assertFalse(self._has_price(self.lettuce))
-        self._say("קיסר")
-        self._say("אישור")
-        self.assertTrue(self._has_price(caesar))
-        self.assertFalse(self._has_price(self.lettuce))
-
-    @patch(SEND)
     def test_שינוי_keeps_the_list_and_a_correction_line_is_merged_into_it(self, mock_send):
         caesar = make_product("חסה קיסר")
         make_product("חסה רומית")

@@ -3,7 +3,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from apps.catalog.product_matcher import (
-    _normalize, aliases_of, find_ambiguous_group, list_ambiguous_families, match_order_items,
+    _normalize, aliases_of, find_ambiguous_group, list_ambiguous_families, match_order_items, resolve_alias,
 )
 from core import llm
 
@@ -183,6 +183,29 @@ def _was_named(variant: str, root: str, haystack: str) -> bool:
     return _normalize(variant[len(root):]) in haystack or any(alias in haystack for alias in aliases_of(variant))
 
 
+_FINAL_LETTERS = str.maketrans("ןםץףך", "נמצפכ")
+
+
+def _stems(text: str) -> set:
+    """Words of a name without plural/feminine endings and final letters: עגבניות == עגבנייה, לימונים == לימון."""
+    words = []
+    for word in _normalize(text).translate(_FINAL_LETTERS).split():
+        stem = re.sub(r"(ים|ות|ה|י)+$", "", word)
+        words.append(stem or word)
+    return set(words)
+
+
+def _is_the_same_name(written: str, name: str, known) -> bool:
+    """
+    What the customer wrote is the product's own name, an alias chosen for it, the same words with a plural ending,
+    or the name plus a describing word ("גזר רגיל"). Anything else ("מלפפן") is a loose reading worth asking about.
+    """
+    if _normalize(written) == _normalize(name) or resolve_alias(written, known) == name:
+        return True
+    written_stems, name_stems = _stems(written), _stems(name)
+    return bool(written_stems) and (name_stems <= written_stems or written_stems <= name_stems)
+
+
 def _ask_instead_of_guess(ai_items: list, product_names: list, message: str):
     """
     The AI does not always leave a family question alone. A customer who says "חסה" or
@@ -213,12 +236,20 @@ def _ask_instead_of_guess(ai_items: list, product_names: list, message: str):
             root = root_of.get(name)
             if root and not _was_named(name, root, haystack):
                 query, candidates = root, families[root]  # a variant nobody named: the AI guessed
-            elif name in families:
-                candidates = families[name]  # the generic item named like its own family: ask which
         else:
             candidates = find_ambiguous_group(name, product_names)  # the bare root, asked about as written
+        written = str(entry.get("written", "")).strip()
+        if candidates and not (name in known) and written:
+            # the AI handed back the bare root, but the customer's own words name one variant ("תפוח אדמה לבן")
+            named = [v for v in candidates if _normalize(v[len(name):]) and _normalize(v[len(name):]) in _normalize(written)]
+            if len(named) == 1:
+                kept.append({"product_name": named[0], "quantity": quantity})
+                continue
         if candidates:
             ambiguous.append({"query": query, "quantity": quantity, "candidates": candidates})
+        elif name in known and written and not _is_the_same_name(written, name, known):
+            # the AI read a misspelling (or something else) as this product: the customer is asked, not assumed
+            ambiguous.append({"query": written, "quantity": quantity, "candidates": [name], "confirm": True})
         else:
             kept.append({"product_name": name, "quantity": quantity})
     return kept, ambiguous
@@ -273,7 +304,8 @@ def parse_customer_order(message: str, product_names: list) -> list:
             "with product_name exactly as the customer wrote it, so the customer is told it was not recognized.\n"
             f"{families_note}"
             "Return ONLY a JSON object with key 'items'. "
-            'Each element: {"product_name": "...", "quantity": "5.0"}\n'
+            'Each element: {"product_name": "...", "quantity": "5.0", "written": "..."}, where "written" is the '
+            "product name exactly as the customer wrote it, spelling mistakes included.\n"
             f"Message: {remaining_message}"
         )
 

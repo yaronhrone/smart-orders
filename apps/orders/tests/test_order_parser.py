@@ -417,40 +417,32 @@ class AskInsteadOfGuessTests(TestCase):
         save.assert_called_once()
 
 
-
 class GenericItemNamedLikeItsFamilyTests(TestCase):
-    """A catalog item called "חסה" next to "חסה קיסר"/"חסה רומית" must not swallow a bare "חסה": ask which one."""
+    """A catalog item called "גזר" beside "גזר לבן"/"גזר קלוף" is a real product: its own name matches it, no question."""
 
-    NAMES = ["חסה", "חסה קיסר", "חסה רומית", "עגבנייה", "גזר"]
+    NAMES = ["גזר", "גזר לבן", "גזר קלוף", "עגבנייה"]
 
-    def test_dictionary_asks_instead_of_matching_the_generic_item(self):
-        from apps.catalog.product_matcher import match_order_items
-        resolved, ambiguous, rest = match_order_items("6 יחידות חסה\n10 ק\"ג עגבנייה", self.NAMES)
-        self.assertEqual([r["product_name"] for r in resolved], ["עגבנייה"])
-        self.assertEqual([(a["query"], sorted(a["candidates"])) for a in ambiguous],
-                         [("חסה", ["חסה קיסר", "חסה רומית"])])
-
-    def test_a_name_without_variants_still_matches_directly(self):
+    def test_the_generic_item_matches_by_its_own_name(self):
         from apps.catalog.product_matcher import match_order_items
         resolved, ambiguous, _ = match_order_items("15 ק\"ג גזר", self.NAMES)
         self.assertEqual([r["product_name"] for r in resolved], ["גזר"])
         self.assertEqual(ambiguous, [])
 
-    def test_a_named_variant_is_not_asked_about(self):
-        from apps.catalog.product_matcher import match_order_items
-        resolved, ambiguous, _ = match_order_items("6 יחידות חסה קיסר", self.NAMES)
-        self.assertEqual([r["product_name"] for r in resolved], ["חסה קיסר"])
-        self.assertEqual(ambiguous, [])
-
     @patch("apps.orders.order_parser._get_client")
-    def test_ai_answer_with_the_generic_item_is_turned_into_a_question(self, mock_get_client):
-        from apps.orders.order_parser import AmbiguousProductError, parse_customer_order
+    def test_ai_answer_with_the_generic_item_is_kept(self, mock_get_client):
+        from apps.orders.order_parser import parse_customer_order
         mock_get_client.return_value.chat.completions.create.return_value = _openai_response(
-            [{"product_name": "חסה", "quantity": 6}, {"product_name": "גזר", "quantity": 15}]
+            [{"product_name": "גזר", "quantity": 15, "written": "גזר רגיל"}]
         )
-        with self.assertRaises(AmbiguousProductError) as ctx:
-            parse_customer_order("גזר ק\"ג 15\nחסה יחידות 6", self.NAMES)
-        exc = ctx.exception
-        self.assertEqual([(a["query"], sorted(a["candidates"])) for a in exc.ambiguous],
-                         [("חסה", ["חסה קיסר", "חסה רומית"])])
-        self.assertEqual([r["product_name"] for r in exc.resolved], ["גזר"])
+        self.assertEqual([i["product_name"] for i in parse_customer_order("גזר רגיל יחידות 15", self.NAMES)], ["גזר"])
+
+
+class LooseNameDetectionTests(TestCase):
+    def test_only_real_misspellings_are_flagged(self):
+        from apps.orders.order_parser import _is_the_same_name
+        known = ["מלפפון", "עגבנייה", "לימון", "קישוא", "גזר", "פלפל אדום"]
+        for written, name in [("עגבניות", "עגבנייה"), ("לימונים", "לימון"), ("קישואים", "קישוא"),
+                              ("גזר רגיל", "גזר"), ("פלפל אדום", "פלפל אדום"), ("מלפפון", "מלפפון")]:
+            self.assertTrue(_is_the_same_name(written, name, known), (written, name))
+        for written, name in [("מלפפן", "מלפפון"), ("חסא", "חסה"), ("לפל אדום", "פלפל אדום")]:
+            self.assertFalse(_is_the_same_name(written, name, known + ["חסה"]), (written, name))

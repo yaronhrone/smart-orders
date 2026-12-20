@@ -4046,6 +4046,60 @@ class ClarificationKeepsEveryItemTests(TestCase):
             self.assertIn(expected, offer)
         self.assertFalse(mock_client.return_value.chat.completions.create.called)  # the product's own name was enough
 
+    def _ai_reads(self, mock_client, items):
+        mock_client.return_value.chat.completions.create.return_value = MagicMock()
+        mock_client.return_value.chat.completions.create.return_value.choices[0].message.content = json.dumps(
+            {"items": items}
+        )
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
+    def test_שינוי_replaces_only_the_lines_written_and_keeps_the_rest(self, mock_client, mock_send):
+        self._post("30 קילו בצל לבן\n40 קילו מלפפון")
+        _flush_draft(self.PHONE)
+        self.assertIn("מלפפון x40", mock_send.call_args[0][1])
+        self._post("שינוי")
+        self.assertIn("כתוב רק מה לשנות", mock_send.call_args[0][1])
+        self._post("50 קילו מלפפון")
+        offer = mock_send.call_args[0][1]
+        self.assertIn("מלפפון x50", offer)  # replaced, not added to
+        self.assertIn("בצל לבן x30", offer)  # kept
+        self.assertNotIn("מלפפון x40", offer)
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
+    def test_a_misspelled_name_is_confirmed_before_it_is_ordered(self, mock_client, mock_send):
+        self._ai_reads(mock_client, [{"product_name": "מלפפון", "quantity": "40", "written": "מלפפן"}])
+        self._post("40 קילו מלפפן\n30 קילו בצל לבן")
+        _flush_draft(self.PHONE)
+        question = mock_send.call_args[0][1]
+        self.assertIn("מלפפן", question)
+        self.assertIn("התכוונת ל*מלפפון*", question)
+        self._post("כן")
+        offer = mock_send.call_args[0][1]
+        self.assertIn("מלפפון x40", offer)
+        self.assertIn("בצל לבן x30", offer)
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
+    def test_saying_no_to_a_guessed_name_leaves_it_out(self, mock_client, mock_send):
+        self._ai_reads(mock_client, [{"product_name": "מלפפון", "quantity": "40", "written": "מלפפן"}])
+        self._post("40 קילו מלפפן\n30 קילו בצל לבן")
+        _flush_draft(self.PHONE)
+        self._post("לא")
+        sent = [c[0][1] for c in mock_send.call_args_list]
+        self.assertTrue(any("השמטתי: מלפפן" in text for text in sent))
+        self.assertIn("בצל לבן x30", sent[-1])
+        self.assertNotIn("מלפפון x40", sent[-1])
+
+    @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
+    @patch("apps.orders.order_parser._get_client")
+    def test_a_name_written_correctly_is_not_asked_about(self, mock_client, mock_send):
+        self._ai_reads(mock_client, [{"product_name": "מלפפון", "quantity": "40", "written": "מלפפון"}])
+        self._post("40 קילו מלפפונים")
+        _flush_draft(self.PHONE)
+        self.assertNotIn("התכוונת", mock_send.call_args[0][1])
+
     @patch("apps.orders.whatsapp.validators.send_whatsapp_message")
     @patch("apps.orders.order_parser._get_client")
     def test_an_item_only_the_ai_can_read_is_not_lost_either(self, mock_client, mock_send):

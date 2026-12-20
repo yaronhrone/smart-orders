@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 SUPPLIER_BUTTON_IDS = {"אישור": "confirm", "חסר": "missing", "ביטול": "cancel", "יצא למשלוח": "shipped"}
 PRICE_BUTTON_WORDS = {"prices_confirm": "אישור", "prices_change": "שינוי"}
-CUSTOMER_BUTTON_WORDS = {"yes": "כן", "no": "לא", "confirm": "אישור", "cancel": "ביטול", "send": "שלח", "received": "קיבלתי", "cancel_order": "בטל את ההזמנה"}
+CUSTOMER_BUTTON_WORDS = {"yes": "כן", "no": "לא", "confirm": "אישור", "cancel": "ביטול", "send": "שלח", "received": "קיבלתי", "cancel_order": "בטל את ההזמנה", "order_change": "שינוי"}
 
 
 @csrf_exempt
